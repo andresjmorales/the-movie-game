@@ -113,3 +113,48 @@ test('duplicate names are rejected', () => {
   g.join('Ann');
   assert.throws(() => g.join('ann'), /taken/);
 });
+
+test('"reveal at the end" hides every result until the big reveal', () => {
+  const { g, a, b, c } = setup({ revealMode: 'end' });
+  for (let round = 0; round < 3; round++) {
+    const owner = g.currentOwner();
+    for (const p of [a, b, c]) if (p.id !== owner.id) g.castBallot(p.id, owner.movies.map((m) => m.key), []);
+    g.nextRound();
+    if (round < 2) assert.deepEqual(g.view({ host: true }).results, {});
+  }
+  assert.equal(g.state.phase, 'results');
+  let v = g.view({ host: true });
+  assert.equal(v.reveal.step, -1);
+  assert.equal(v.winners.length, 0);
+  g.revealStep(1);
+  v = g.view({ playerId: b.id });
+  assert.deepEqual(Object.keys(v.results), [a.id]);
+  assert.equal(v.winners.length, 1);
+  g.revealStep(1); g.revealStep(1); g.revealStep(1); g.revealStep(1);
+  assert.equal(g.state.reveal.step, 3);
+  assert.equal(g.view({}).winners.length, 3);
+  g.startFinale();
+  assert.equal(g.view({}).finale.remaining.length, 3);
+});
+
+test('"reveal each" goes straight to the lineup', () => {
+  const { g, a, b, c } = setup();
+  for (let round = 0; round < 3; round++) {
+    const owner = g.currentOwner();
+    for (const p of [a, b, c]) if (p.id !== owner.id) g.castBallot(p.id, owner.movies.map((m) => m.key), []);
+    g.reveal();
+    assert.ok(g.view({}).results[owner.id]);
+    g.nextRound();
+  }
+  assert.equal(g.view({}).winners.length, 3);
+});
+
+test('older saves load with new defaults filled in', () => {
+  const { g } = setup();
+  const old = JSON.parse(JSON.stringify(g.state));
+  delete old.reveal;
+  delete old.settings.revealMode;
+  const g2 = new Game(old);
+  assert.equal(g2.state.settings.revealMode, 'each');
+  assert.equal(g2.state.players[g.state.order[0]].name, 'Ann');
+});

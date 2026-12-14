@@ -23,7 +23,7 @@ socket.on('state', (s) => { S = s; render(); });
 
 const PHASE_LABELS = {
   setup: 'Setup', lobby: 'Joining & picking', submit: 'Picking movies', showcase: 'Showcase',
-  voting: 'Voting', results: 'The lineup', finale: 'Watch order',
+  voting: 'Voting', results: 'Results', finale: 'Watch order',
 };
 
 function render(force = false) {
@@ -73,6 +73,10 @@ function settingsHtml(st, { locked = false } = {}) {
       <div><h3>Vote for your own movies</h3><p>Off: you sit out the round for your own picks.</p></div>
       ${toggle('allowSelfVote', st.allowSelfVote)}
     </div>
+    <div class="card setting">
+      <div><h3>Reveal winners</h3><p>Right after each person's vote, or keep them all secret for one big reveal at the end.</p></div>
+      <div class="seg">${[['each', 'After each vote'], ['end', 'All at the end']].map(([v, l]) => `<button data-reveal="${v}" class="${st.revealMode === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </div>
     <div class="card setting col">
       <div><h3>Watch-order reveal</h3><p>How the final watch order gets picked. You can switch later too.</p></div>
       <div class="finale-modes">${FINALE_MODES.map((m) => `<button data-finale="${m.id}" class="${st.finaleMode === m.id ? 'on' : ''}"><span>${m.icon}</span>${m.label}</button>`).join('')}</div>
@@ -100,6 +104,65 @@ function bindSettings(root) {
     act('settings', { settings: { [i.dataset.setting]: i.value } });
   }));
   $$('[data-finale]', root).forEach((b) => b.addEventListener('click', () => act('settings', { settings: { finaleMode: b.dataset.finale } })));
+  $$('[data-reveal]', root).forEach((b) => b.addEventListener('click', () => act('settings', { settings: { revealMode: b.dataset.reveal } })));
+}
+
+// ---------------------------------------------------------------- saved games
+
+async function hostFetch(url, opts = {}) {
+  const r = await fetch(url, { ...opts, headers: { 'x-host-key': HOST_KEY, ...(opts.headers || {}) } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+  return j;
+}
+
+const SAVED_PHASES = { setup: 'Setting up', lobby: 'Picking movies', submit: 'Picking movies', showcase: 'Showcase', voting: 'Voting', results: 'Lineup ready', finale: 'Watching' };
+
+function savedWhen(ts) {
+  return new Date(ts).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+// Fills `box` with recent games (resume / download) and an import button.
+async function fillSavedGames(box, { hideIfOnlyCurrent = false } = {}) {
+  let data;
+  try { data = await hostFetch('/api/games'); } catch { box.innerHTML = ''; return; }
+  const others = data.games.filter((g) => g.id !== data.currentId);
+  if (hideIfOnlyCurrent && !others.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `
+    <div class="saved-list">
+      ${data.games.map((g) => `
+        <div class="saved">
+          <div class="grow">
+            <div class="saved-title">${esc(g.players.join(', ') || 'No players')}</div>
+            <div class="muted saved-meta">${savedWhen(g.savedAt)} · ${SAVED_PHASES[g.phase] || g.phase}${g.winners ? ` · ${g.winners} winner${g.winners === 1 ? '' : 's'}` : ''}${g.watched ? ` · ${g.watched} watched` : ''}</div>
+          </div>
+          ${g.id === data.currentId ? '<span class="chip">Current game</span>' : `<button class="btn small" data-resume="${g.id}">Resume</button>`}
+          <a class="btn ghost small" href="/api/games/${g.id}/export?key=${encodeURIComponent(HOST_KEY)}" download title="Download as a file">⬇</a>
+        </div>`).join('') || '<div class="muted">No saved games yet. A game is saved as soon as someone joins.</div>'}
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="btn ghost small" style="cursor:pointer">⬆ Import a game file<input type="file" accept=".json,application/json" hidden></label>
+      <span class="muted" style="font-size:13px">Games are kept on this laptop for ${data.keepDays} days.</span>
+    </div>`;
+  $$('[data-resume]', box).forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await hostFetch(`/api/games/${b.dataset.resume}/resume`, { method: 'POST' });
+        toast('Game restored!');
+        if ($('#menu').open) $('#menu').close();
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+  $('input[type=file]', box).onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const body = JSON.parse(await file.text());
+      await hostFetch('/api/games/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      toast('Game imported!');
+      if ($('#menu').open) $('#menu').close();
+    } catch (err) { toast(err instanceof SyntaxError ? "That file isn't a game save." : err.message, true); }
+  };
 }
 
 function renderSetup() {
@@ -108,16 +171,25 @@ function renderSetup() {
     <h1 class="screen-title">Tonight's game settings</h1>
     <div class="screen-sub">Pick the rules, then open the lobby and put this on the big screen.</div>
     ${settingsHtml(S.settings)}
+    <div id="recent" class="card" style="margin-top:18px"></div>
     <div class="footer-actions"><button class="btn big" id="open">Open the lobby →</button></div>
   </section>`;
   bindSettings(app);
+  const recent = $('#recent');
+  recent.classList.add('hidden');
+  fillSavedGames(recent, { hideIfOnlyCurrent: true }).then(() => {
+    if (!recent.innerHTML.trim()) return;
+    recent.insertAdjacentHTML('afterbegin', '<h3 style="font-family:var(--body);font-size:19px;letter-spacing:0;margin-bottom:6px">Pick up a recent game</h3><p class="muted" style="margin:0 0 12px;font-size:14px">Jump straight back to the lineup and spinner without setting up again.</p>');
+    recent.classList.remove('hidden');
+  });
   $('#open').onclick = () => act('openLobby');
 }
 
 // ---------------------------------------------------------------- lobby
 
 async function getJoinInfo() {
-  if (!joinInfo) joinInfo = await fetch('/api/join-info').then((r) => r.json());
+  // Refetch when the server's join link changed (e.g. the tunnel just came up).
+  if (!joinInfo || (S?.joinUrl && joinInfo.url !== S.joinUrl)) joinInfo = await fetch('/api/join-info').then((r) => r.json());
   return joinInfo;
 }
 
@@ -132,7 +204,7 @@ function renderLobby() {
         <div class="qr-card">
           <div id="qr" style="aspect-ratio:1;display:grid;place-items:center">Loading…</div>
           <div class="url" id="joinUrl"></div>
-          <div class="hint">Scan with your phone camera · same Wi-Fi as this laptop</div>
+          <div class="hint" id="joinHint">Scan with your phone camera</div>
         </div>
       </div>
       <div>
@@ -143,7 +215,8 @@ function renderLobby() {
             <div class="avatar" style="background:${p.color}">${p.emoji}</div>
             <div><div class="name">${esc(p.name)}</div><div class="status">${p.submitted ? '✓ Picks locked in' : 'Picking movies…'}</div></div>
           </div>`).join('')}</div>`
-        : '<div class="empty-state"><span class="big">📱</span>Waiting for the first player…</div>'}
+        : `<div class="empty-state"><span class="big">📱</span>Waiting for the first player…
+            <div style="margin-top:24px"><button class="btn ghost small" id="openSaved">↩ Or pick up a recent game</button></div></div>`}
       </div>
     </div>
     <div class="footer-actions">
@@ -155,7 +228,11 @@ function renderLobby() {
     if (!$('#qr')) return;
     $('#qr').innerHTML = `<img src="${info.qr}" alt="QR code to join">`;
     $('#joinUrl').textContent = info.url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    $('#joinHint').textContent = info.url.startsWith('https:')
+      ? 'Scan with your phone camera · works on any Wi-Fi or mobile data'
+      : `Scan with your phone camera · same Wi-Fi as this laptop${info.tunnel === 'starting' ? ' · starting the public link…' : ''}`;
   }).catch(() => { $('#qr').textContent = 'Could not make QR code'; });
+  if ($('#openSaved')) $('#openSaved').onclick = () => { renderMenu(); $('#menu').showModal(); };
   $('#go').onclick = () => {
     if (ready < total && !confirm(`Only ${ready} of ${total} have locked in their picks. Start anyway? (The others can still vote.)`)) return;
     act('startShowcase');
@@ -238,20 +315,62 @@ function renderShowcase() {
 function renderVoting() {
   const v = S.voting;
   const owner = player(v.ownerId);
-  const movies = owner.movies;
   const result = S.results[owner.id];
   const revealed = v.revealed && result;
+  const atEnd = S.settings.revealMode === 'end';
   const allIn = v.eligible.every((id) => v.voted.includes(id));
   const isLast = v.round + 1 >= v.totalRounds;
-  const roundKey = `${S.id}:${v.round}`;
-  const firstReveal = revealed && anim.revealShown !== roundKey;
+  const nextName = esc(player(v.owners[v.round + 1])?.name || '');
 
-  const title = (k) => movies.find((m) => m.key === k)?.title || '?';
+  let lower;
+  let footer;
+  if (revealed) {
+    lower = revealDetails(owner, result);
+    footer = `<button class="btn big" id="next">${isLast ? 'See the final lineup →' : `Next: ${nextName}'s movies →`}</button>`;
+  } else {
+    lower = `<div class="voters">${v.eligible.map((id) => {
+      const p = player(id);
+      return p ? `<span class="chip ${v.voted.includes(id) ? 'ok' : ''}"><span class="dot" style="background:${p.color}"></span>${esc(p.name)}</span>` : '';
+    }).join('')}</div>
+    ${!S.settings.allowSelfVote ? `<div class="center muted" style="margin-top:12px">${esc(owner.name)} sits this round out.</div>` : ''}
+    ${atEnd ? '<div class="center gold" style="margin-top:12px">🤫 Winners stay secret until the big reveal at the end</div>' : ''}`;
+    footer = `<span class="muted">${v.voted.length} of ${v.eligible.length} voted · rank them on your phone</span>
+      ${atEnd
+    ? `<button class="btn big ${allIn ? 'pulse' : ''}" id="lock">${isLast ? 'Lock in votes · on to the big reveal →' : `Lock in votes · next: ${nextName} →`}</button>`
+    : `<button class="btn big ${allIn ? 'pulse' : ''}" id="reveal">Reveal the winner 🥁</button>`}`;
+  }
 
-  const cards = movies.map((m) => {
+  app.innerHTML = `
+  <section class="screen">
+    ${revealHead(owner, `ROUND ${v.round + 1} OF ${v.totalRounds}`)}
+    <div class="vote-movies">${revealCards(owner, revealed ? result : null)}</div>
+    ${lower}
+    <div class="footer-actions">${footer}</div>
+  </section>`;
+
+  const checkAll = (verb) => allIn || confirm(`Only ${v.voted.length} of ${v.eligible.length} have voted. ${verb} anyway?`);
+  if ($('#reveal')) $('#reveal').onclick = () => { if (checkAll('Reveal')) act('reveal'); };
+  if ($('#lock')) $('#lock').onclick = () => { if (checkAll('Lock in')) act('nextRound'); };
+  if ($('#next')) $('#next').onclick = () => act('nextRound');
+  if (revealed) celebrate(`${S.id}:vote:${v.round}`);
+}
+
+function revealHead(owner, kicker) {
+  return `<div class="vote-head">
+      <div class="avatar" style="background:${owner.color}">${owner.emoji}</div>
+      <div class="grow">
+        <div class="muted" style="font-weight:700">${kicker}</div>
+        <h1 class="screen-title">${esc(owner.name)}'s movies</h1>
+      </div>
+    </div>`;
+}
+
+// Posters for one person's round; with a result, adds veto stamps and the crown.
+function revealCards(owner, result) {
+  return owner.movies.map((m) => {
     let cls = '';
     let extra = '';
-    if (revealed) {
+    if (result) {
       const veto = result.vetoed.find((x) => x.movieKey === m.key);
       if (veto && !veto.overruled) {
         cls = 'vetoed';
@@ -262,68 +381,34 @@ function renderVoting() {
     }
     return `<div class="vote-movie ${cls}">${extra}${posterImg(m)}<div class="t">${esc(m.title)}</div><div class="y">${esc(m.year || '')}</div></div>`;
   }).join('');
-
-  let lower = '';
-  if (!revealed) {
-    lower = `<div class="voters">${v.eligible.map((id) => {
-      const p = player(id);
-      return p ? `<span class="chip ${v.voted.includes(id) ? 'ok' : ''}"><span class="dot" style="background:${p.color}"></span>${esc(p.name)}</span>` : '';
-    }).join('')}</div>
-    ${!S.settings.allowSelfVote ? `<div class="center muted" style="margin-top:12px">${esc(owner.name)} sits this round out.</div>` : ''}`;
-  } else {
-    const rounds = result.rounds.map((r, i) => {
-      const lines = Object.entries(r.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => {
-        const c = k === r.eliminated ? 'elim' : (i === result.rounds.length - 1 && k === result.winner ? 'win' : '');
-        return `<div class="line ${c}"><span>${esc(title(k))}</span><b>${n}</b></div>`;
-      }).join('');
-      return `<div class="round-card fade-up" style="animation-delay:${0.8 + i * 0.4}s"><h4>Round ${i + 1}${r.coinFlip ? ' · tie → coin flip' : ''}</h4>${lines}</div>`;
-    }).join('');
-    const notes = [];
-    if (result.vetoOverload) notes.push('Everything got vetoed, so the least-vetoed movie survives!');
-    if (!result.voterCount) notes.push('No votes came in, so this one was picked at random.');
-    lower = `<div class="center muted" style="margin-top:10px">${result.voterCount} vote${result.voterCount === 1 ? '' : 's'} · first choices counted, lowest knocked out until something has a majority</div>
-      <div class="rounds">${rounds}</div>${notes.filter(Boolean).map((n) => `<div class="center gold" style="margin-top:10px">${esc(n)}</div>`).join('')}`;
-  }
-
-  app.innerHTML = `
-  <section class="screen">
-    <div class="vote-head">
-      <div class="avatar" style="background:${owner.color}">${owner.emoji}</div>
-      <div class="grow">
-        <div class="muted" style="font-weight:700">ROUND ${v.round + 1} OF ${v.totalRounds}</div>
-        <h1 class="screen-title">${esc(owner.name)}'s movies</h1>
-      </div>
-    </div>
-    <div class="vote-movies">${cards}</div>
-    ${lower}
-    <div class="footer-actions">
-      ${!revealed
-    ? `<span class="muted">${v.voted.length} of ${v.eligible.length} voted · rank them on your phone</span>
-         <button class="btn big ${allIn ? 'pulse' : ''}" id="reveal">Reveal the winner 🥁</button>`
-    : `<button class="btn big" id="next">${isLast ? 'See the final lineup →' : `Next: ${esc(player(nextOwnerId())?.name || '')}'s movies →`}</button>`}
-    </div>
-  </section>`;
-
-  if ($('#reveal')) {
-    $('#reveal').onclick = () => {
-      if (!allIn && !confirm(`Only ${v.voted.length} of ${v.eligible.length} have voted. Reveal anyway?`)) return;
-      act('reveal');
-    };
-  }
-  if ($('#next')) $('#next').onclick = () => act('nextRound');
-
-  if (firstReveal) {
-    anim.revealShown = roundKey;
-    sfx.whoosh();
-    setTimeout(() => { sfx.win(); confetti(120); }, 700);
-  } else if (revealed) {
-    // Re-render after the first reveal: skip the stamp animations.
-    $$('.stamp, .crown, .round-card').forEach((el) => { el.style.animation = 'none'; });
-  }
 }
 
-function nextOwnerId() {
-  return S.voting.owners[S.voting.round + 1];
+// The vote count, round by round.
+function revealDetails(owner, result) {
+  const title = (k) => owner.movies.find((m) => m.key === k)?.title || '?';
+  const rounds = result.rounds.map((r, i) => {
+    const lines = Object.entries(r.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => {
+      const c = k === r.eliminated ? 'elim' : (i === result.rounds.length - 1 && k === result.winner ? 'win' : '');
+      return `<div class="line ${c}"><span>${esc(title(k))}</span><b>${n}</b></div>`;
+    }).join('');
+    return `<div class="round-card fade-up" style="animation-delay:${0.8 + i * 0.4}s"><h4>Round ${i + 1}${r.coinFlip ? ' · tie → coin flip' : ''}</h4>${lines}</div>`;
+  }).join('');
+  const notes = [];
+  if (result.vetoOverload) notes.push('Everything got vetoed, so the least-vetoed movie survives!');
+  if (!result.voterCount) notes.push('No votes came in, so this one was picked at random.');
+  return `<div class="center muted" style="margin-top:10px">${result.voterCount} vote${result.voterCount === 1 ? '' : 's'} · first choices counted, lowest knocked out until something has a majority</div>
+    <div class="rounds">${rounds}</div>${notes.map((n) => `<div class="center gold" style="margin-top:10px">${esc(n)}</div>`).join('')}`;
+}
+
+// Sound + confetti the first time a reveal is shown; no replays on redraw.
+function celebrate(key) {
+  if (anim.revealShown !== key) {
+    anim.revealShown = key;
+    sfx.whoosh();
+    setTimeout(() => { sfx.win(); confetti(120); }, 700);
+  } else {
+    $$('.stamp, .crown, .round-card').forEach((el) => { el.style.animation = 'none'; });
+  }
 }
 
 // ---------------------------------------------------------------- results
@@ -335,13 +420,52 @@ function lineupItem(w, watched = false) {
 }
 
 function renderResults() {
+  const { step, owners } = S.reveal;
+  const n = owners.length;
+  const atEnd = S.settings.revealMode === 'end';
+
+  // "Reveal at the end": an intro card, then one person at a time.
+  if (step < 0) {
+    app.innerHTML = `
+    <section class="screen" style="justify-content:center;text-align:center">
+      <div style="font-size:110px">🥁</div>
+      <h1 class="screen-title">The big reveal</h1>
+      <div class="screen-sub">All the votes are in. Let's find out which movie each person gets!</div>
+      <div style="margin-top:5vh"><button class="btn big pulse" id="fwd">Reveal ${esc(player(owners[0])?.name || '')}'s winner →</button></div>
+    </section>`;
+    $('#fwd').onclick = () => act('revealStep', { dir: 1 });
+    return;
+  }
+  if (step < n) {
+    const owner = player(owners[step]);
+    const result = S.results[owner.id];
+    app.innerHTML = `
+    <section class="screen">
+      ${revealHead(owner, `THE BIG REVEAL · ${step + 1} OF ${n}`)}
+      <div class="vote-movies">${revealCards(owner, result)}</div>
+      ${result ? revealDetails(owner, result) : ''}
+      <div class="footer-actions">
+        <button class="btn ghost" id="back">← Back</button>
+        <button class="btn big" id="fwd">${step + 1 < n ? `Next: ${esc(player(owners[step + 1])?.name || '')}'s winner →` : 'See the final lineup →'}</button>
+      </div>
+    </section>`;
+    $('#back').onclick = () => act('revealStep', { dir: -1 });
+    $('#fwd').onclick = () => act('revealStep', { dir: 1 });
+    if (result) celebrate(`${S.id}:end:${step}`);
+    return;
+  }
+
   app.innerHTML = `
   <section class="screen">
     <h1 class="screen-title center">The vacation lineup 🍿</h1>
     <div class="screen-sub center">${S.winners.length} movie${S.winners.length === 1 ? '' : 's'}, one from each person.</div>
     <div class="lineup">${S.winners.map((w, i) => lineupItem(w).replace('pop', `pop" style="animation-delay:${i * 0.15}s`)).join('')}</div>
-    <div class="footer-actions"><button class="btn big pulse" id="go">What do we watch first? →</button></div>
+    <div class="footer-actions">
+      ${atEnd ? '<button class="btn ghost" id="back">← Back</button>' : ''}
+      <button class="btn big pulse" id="go">What do we watch first? →</button>
+    </div>
   </section>`;
+  if ($('#back')) $('#back').onclick = () => act('revealStep', { dir: -1 });
   $('#go').onclick = () => act('startFinale');
 }
 
@@ -658,11 +782,13 @@ function renderMenu() {
       <div class="setting" style="padding:6px 0"><span>Vetoes per person</span>${seg('vetoesPerPerson', S.settings.vetoesPerPerson, [0, 1, 2, 3])}</div>
       <div class="setting" style="padding:6px 0"><span>Anonymous vetoes</span>${toggle('anonymousVetoes', S.settings.anonymousVetoes)}</div>
       <div class="setting" style="padding:6px 0"><span>Vote for your own movies</span>${toggle('allowSelfVote', S.settings.allowSelfVote)}</div>
+      <div class="setting" style="padding:6px 0"><span>Reveal winners</span><div class="seg">${[['each', 'After each vote'], ['end', 'At the end']].map(([v, l]) => `<button data-reveal="${v}" class="${S.settings.revealMode === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
       <div class="setting" style="padding:6px 0"><span>TMDB key / region</span><button class="btn ghost small" data-goto="setup">Open setup</button></div>
     </div>
     <div class="group"><h4>Jump to</h4><div class="row wrap">
       ${phases.map(([ph, label]) => `<button class="btn ghost small" data-goto="${ph}">${label}</button>`).join('')}
     </div></div>
+    <div class="group"><h4>Saved games</h4><div id="menuSaved" class="muted">Loading…</div></div>
     <div class="group"><h4>Danger zone</h4><button class="btn danger small" id="reset">Start a brand-new game</button></div>`;
   bindSettings(body);
   $$('[data-up]', body).forEach((b) => { b.onclick = () => act('movePlayer', { playerId: b.dataset.up, dir: -1 }); });
@@ -682,6 +808,7 @@ function renderMenu() {
   });
   $('#reset').onclick = () => { if (confirm('Start a brand-new game? This clears all players and picks.')) { act('newGame'); $('#menu').close(); } };
   getJoinInfo().then((i) => { if ($('#menuJoin')) $('#menuJoin').textContent = i.url; });
+  fillSavedGames($('#menuSaved'));
 }
 
 $('#menuBtn').onclick = () => { renderMenu(); $('#menu').showModal(); };

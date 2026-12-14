@@ -184,3 +184,10 @@ body.fullscreen .topbar:hover { opacity: 1; }
   .slide.movie .content { flex-direction: column; overflow: auto; }
   .orders { grid-template-columns: 1fr; }
 }
+
+/* saved games */
+.saved-list { display: grid; gap: 8px; }
+.saved { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--card2); }
+.saved-title { font-weight: 700; }
+.saved-meta { font-size: 13px; margin-top: 2px; }
+.saved a.btn { text-decoration: none; }
