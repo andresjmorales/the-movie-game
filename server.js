@@ -11,11 +11,13 @@ const QRCode = require('qrcode');
 const { Server } = require('socket.io');
 const { Game, GameError, newState } = require('./lib/game');
 const { createMovieService } = require('./lib/movies');
+const { createSaves, looksLikeGame, forExport } = require('./lib/saves');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'game.json');
 const KEY_FILE = path.join(DATA_DIR, 'host-key.txt');
+const USE_TUNNEL = process.argv.includes('--tunnel') || /^(1|true|yes)$/i.test(process.env.TUNNEL || '');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -35,12 +37,22 @@ function loadState() {
   try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { return null; }
 }
 const game = new Game(loadState() || newState({ tmdbKey: '' }));
+const saves = createSaves(DATA_DIR);
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     fs.writeFile(STATE_FILE, JSON.stringify(game.state, null, 1), () => {});
+    saves.archive(game.state);
   }, 150);
+}
+
+// Swap in a saved game, keeping this laptop's TMDB key.
+function loadGame(state) {
+  const tmdbKey = game.state.settings.tmdbKey;
+  game.load(state);
+  if (!game.state.settings.tmdbKey) game.state.settings.tmdbKey = tmdbKey;
+  broadcast();
 }
 
 const movies = createMovieService(() => game.state.settings);
@@ -58,18 +70,28 @@ function lanAddresses() {
   return out.sort((a, b) => score(a) - score(b));
 }
 
+let tunnelUrl = null; // set once the Cloudflare tunnel is up
+let tunnelStatus = USE_TUNNEL ? 'starting' : 'off';
+
 function joinUrl() {
-  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, '') + '/';
+  const pub = tunnelUrl || process.env.PUBLIC_URL;
+  if (pub) return pub.replace(/\/$/, '') + '/';
   const lan = lanAddresses()[0];
   return `http://${lan ? lan.address : 'localhost'}:${PORT}/`;
 }
 
 // ---------- web ----------
 const app = express();
-app.use(express.json({ limit: '200kb' }));
 app.disable('x-powered-by');
+app.use((req, res, next) => (req.path === '/api/games/import' ? next() : express.json({ limit: '200kb' })(req, res, next)));
 
-const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+// "Local" means a browser on this laptop. Requests through a tunnel also arrive
+// from 127.0.0.1, so check the Host header and proxy headers too.
+const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+  && ['localhost', '127.0.0.1', '[::1]'].includes(req.hostname)
+  && !req.headers['cf-connecting-ip'] && !req.headers['x-forwarded-for'];
+const hostOnly = (req, res, next) => (
+  (req.get('x-host-key') || req.query.key) === HOST_KEY ? next() : res.status(403).json({ error: 'Host only.' }));
 
 app.get('/', (req, res) => {
   // The laptop opening the bare URL becomes the host; everyone else is a player.
@@ -87,11 +109,37 @@ app.get('/host', (req, res) => {
 
 app.use(express.static(path.join(__dirname, 'public'), { index: false }));
 app.use('/vendor/sortable.min.js', (req, res) => res.sendFile(require.resolve('sortablejs/Sortable.min.js')));
+// Fonts are served from here rather than Google so phones load faster.
+const fontDir = (pkg) => path.dirname(require.resolve(`${pkg}/package.json`));
+app.use('/fonts/bebas-neue', express.static(fontDir('@fontsource/bebas-neue'), { maxAge: '7d' }));
+app.use('/fonts/inter', express.static(fontDir('@fontsource/inter'), { maxAge: '7d' }));
 
 app.get('/api/join-info', async (req, res) => {
   const url = joinUrl();
   const qr = await QRCode.toDataURL(url, { margin: 1, width: 600, color: { dark: '#111111', light: '#ffffff' } });
-  res.json({ url, qr, addresses: lanAddresses(), publicUrl: Boolean(process.env.PUBLIC_URL) });
+  res.json({ url, qr, tunnel: tunnelStatus, addresses: lanAddresses() });
+});
+
+// ----- saved games -----
+app.get('/api/games', hostOnly, (req, res) => {
+  res.json({ games: saves.list(), currentId: game.state.id, keepDays: saves.keepDays });
+});
+app.post('/api/games/:id/resume', hostOnly, (req, res) => {
+  const state = saves.load(req.params.id);
+  if (!state) return res.status(404).json({ error: 'That saved game is gone.' });
+  loadGame(state);
+  res.json({ ok: true });
+});
+app.get('/api/games/:id/export', hostOnly, (req, res) => {
+  const state = req.params.id === game.state.id ? game.state : saves.load(req.params.id);
+  if (!state) return res.status(404).json({ error: 'That saved game is gone.' });
+  const day = new Date(state.updatedAt || Date.now()).toISOString().slice(0, 10);
+  res.attachment(`movie-game-${day}.json`).json(forExport(state));
+});
+app.post('/api/games/import', hostOnly, express.json({ limit: '5mb' }), (req, res) => {
+  if (!looksLikeGame(req.body)) return res.status(400).json({ error: "That file doesn't look like a Movie Game save." });
+  loadGame(req.body);
+  res.json({ ok: true });
 });
 
 app.get('/api/search', async (req, res) => {
@@ -116,11 +164,15 @@ const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: false } });
 
 // ---------- sockets ----------
+function viewFor(socket) {
+  const v = game.view({ host: socket.data.isHost, playerId: socket.data.playerId });
+  if (socket.data.isHost) v.joinUrl = joinUrl(); // lets the TV redraw the QR when the tunnel comes up
+  return v;
+}
+
 function broadcast() {
   save();
-  for (const socket of io.sockets.sockets.values()) {
-    socket.emit('state', game.view({ host: socket.data.isHost, playerId: socket.data.playerId }));
-  }
+  for (const socket of io.sockets.sockets.values()) socket.emit('state', viewFor(socket));
 }
 
 function handler(socket, fn) {
@@ -159,9 +211,10 @@ const HOST_ACTIONS = {
   movePlayer: (g, p) => g.movePlayer(p.playerId, p.dir),
   newGame: (g) => {
     const { settings } = g.state;
-    g.state = newState(settings);
+    g.load(newState(settings));
     g.state.phase = 'lobby';
   },
+  revealStep: (g, p) => g.revealStep(p.dir),
 };
 
 io.on('connection', (socket) => {
@@ -186,6 +239,15 @@ io.on('connection', (socket) => {
   }));
 
   socket.on('player:join', handler(socket, ({ name }) => {
+    // Same name as a player with no phone connected (new link after a restart,
+    // cleared browser…): hand that player back instead of refusing the name.
+    const wanted = String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const existing = Object.values(game.state.players).find((p) => p.name.toLowerCase() === wanted);
+    const online = existing && [...io.sockets.sockets.values()].some((s) => s.data.playerId === existing.id);
+    if (existing && !online) {
+      socket.data.playerId = existing.id;
+      return { player: existing };
+    }
     const p = game.join(name);
     socket.data.playerId = p.id;
     return { player: p };
@@ -222,18 +284,69 @@ io.on('connection', (socket) => {
     socket.data.playerId = null;
   }));
 
-  socket.emit('state', game.view({}));
+  socket.emit('state', viewFor(socket));
 });
 
-server.listen(PORT, () => {
+function printUrls() {
   const url = joinUrl();
-  console.log('\n🍿  The Movie Game is running!\n');
   console.log(`   Host screen (open on this laptop):  http://localhost:${PORT}/`);
   console.log(`   Host link from another device:      ${url.replace(/\/$/, '')}/host?key=${HOST_KEY}`);
   console.log(`   Players join at:                    ${url}`);
+}
+
+// A free Cloudflare "quick tunnel": a public https:// link to this laptop,
+// so phones can join from any network (or over mobile data). No account needed.
+async function startTunnel() {
+  let cf;
+  try { cf = require('cloudflared'); } catch {
+    tunnelStatus = 'failed';
+    console.log('   ⚠️  Tunnel unavailable (run `npm install`). Using the local network address instead.');
+    return;
+  }
+  try {
+    if (!fs.existsSync(cf.bin)) {
+      console.log('   Downloading cloudflared (one time only)…');
+      await cf.install(cf.bin);
+    }
+    const t = cf.Tunnel.quick(`http://localhost:${PORT}`);
+    t.once('url', (url) => {
+      tunnelUrl = url;
+      tunnelStatus = 'up';
+      console.log('\n🌐  Tunnel is up! Phones can join from any network.\n');
+      printUrls();
+      console.log('');
+      broadcast();
+    });
+    t.on('exit', (code) => {
+      if (tunnelStatus === 'up' || tunnelStatus === 'starting') {
+        console.log(`   ⚠️  Tunnel stopped (code ${code}). Falling back to the local network address. Restart to try again.`);
+      }
+      tunnelUrl = null;
+      tunnelStatus = 'failed';
+      broadcast();
+    });
+    t.on('error', (e) => console.log(`   ⚠️  Tunnel error: ${e.message}`));
+    const stop = () => { t.stop(); process.exit(0); };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  } catch (e) {
+    tunnelStatus = 'failed';
+    console.log(`   ⚠️  Couldn't start the tunnel (${e.message}). Using the local network address instead.`);
+    broadcast();
+  }
+}
+
+server.listen(PORT, () => {
+  console.log('\n🍿  The Movie Game is running!\n');
+  printUrls();
   const others = lanAddresses().slice(1);
   if (others.length && !process.env.PUBLIC_URL) {
     console.log(`   (other network addresses: ${others.map((a) => `${a.address} [${a.name}]`).join(', ')})`);
   }
-  console.log(`   Movie data: ${movies.hasTmdb() ? 'TMDB (full details + streaming info)' : 'IMDb search + Wikipedia (add a TMDB key in settings for more detail)'}\n`);
+  console.log(`   Movie data: ${movies.hasTmdb() ? 'TMDB (full details + streaming info)' : 'IMDb search + Wikipedia (add a TMDB key in settings for more detail)'}`);
+  if (USE_TUNNEL) {
+    console.log('\n   Starting the tunnel… (the QR code updates by itself when it is ready)');
+    startTunnel();
+  }
+  console.log('');
 });

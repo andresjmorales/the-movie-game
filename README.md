@@ -19,7 +19,7 @@ A party game for picking what to watch on a family trip. One laptop is the host 
 
 ## Running it at the Airbnb
 
-You need [Node.js](https://nodejs.org) 18 or newer on the laptop.
+The game runs on your laptop; there's nothing to deploy and nothing to pay for. You need [Node.js](https://nodejs.org) 18 or newer.
 
 ```bash
 git clone https://github.com/andresjmorales/the-movie-game.git
@@ -30,28 +30,22 @@ cd the-movie-game && npm install
 ```
 
 ```bash
-npm start
+npm run tunnel
 ```
 
 Then open **http://localhost:3000** on the laptop. It opens the host screen. Plug in the HDMI, press **F** for full screen, choose your settings and open the lobby. Phones join by scanning the QR code.
 
-**The phones must be on the same Wi-Fi as the laptop.** The QR code points at the laptop's address on that network (something like `http://192.168.1.23:3000`).
+`npm run tunnel` also opens a free [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/). That gives the game a public `https://….trycloudflare.com` link, and the QR code switches to it automatically after a few seconds. Phones can then join from any Wi-Fi or over mobile data, with no account needed. The first run downloads the small `cloudflared` program, and the link changes each time you start the game.
 
-### If phones can't connect
+### Without the tunnel
 
-Some rental Wi-Fi keeps devices from seeing each other. Try these, in order:
+`npm start` skips the tunnel. The QR code then points at the laptop's address on the local network (something like `http://192.168.1.23:3000`), so **phones must be on the same Wi-Fi as the laptop**.
 
-- **Laptop firewall:** allow Node.js through when your OS asks. On macOS, the prompt appears the first time you run `npm start`.
-- **Phone hotspot:** turn on a hotspot on one phone, connect the laptop and the other phones to it, and restart `npm start`.
-- **Tunnel:** run `npx cloudflared tunnel --url http://localhost:3000` in a second terminal. Then restart the game with the URL it prints:
+If phones can't connect that way:
 
-  ```bash
-  PUBLIC_URL=https://whatever-it-printed.trycloudflare.com npm start
-  ```
-
-  The QR code will use that public address, and phones can join over mobile data.
-
-If the laptop has several network adapters (VPN, Docker…), the console lists the other addresses. Use `PUBLIC_URL=http://<address>:3000 npm start` to choose one.
+- **Laptop firewall:** allow Node.js through when your OS asks. On macOS, the prompt appears the first time the game starts.
+- **Wi-Fi that blocks devices from seeing each other:** common in rentals. Use `npm run tunnel` instead.
+- **Several network adapters (VPN, Docker…):** the console lists the other addresses. Pick one with `PUBLIC_URL=http://<address>:3000 npm start`.
 
 ## Settings
 
@@ -63,6 +57,7 @@ Everything is set on the host's first screen. The **⚙︎ Host menu** can chang
 | Vetoes per person | 1 | 0–3, for the **whole game**. Changing your vote in a round gives back the vetoes you used in it. |
 | Anonymous vetoes | on | Hides who vetoed what, and how many vetoes others have left. |
 | Vote for your own movies | off | When off, you sit out the round for your own movies. |
+| Reveal winners | After each vote | **After each vote:** the winner is shown right after each person's round. **All at the end:** votes stay secret, then a "big reveal" walks through everyone's winner one by one. |
 | Watch-order reveal | Wheel | Wheel, Slot reel, Mystery cards or Shuffle orders. You can also switch on the last screen. |
 | TMDB key + region | — | Optional, see below. |
 
@@ -80,13 +75,21 @@ Streaming data comes from TMDB, which gets it from JustWatch. Set the 2-letter r
 
 Without TMDB, players can still choose a poster: on the movie screen, tap **"Use a different poster image"** and paste an image link.
 
+## Saved games
+
+Everything is saved on the laptop as you go. If you close the laptop and run `npm start` (or `npm run tunnel`) the next day, the game opens right where you left off, wheel included.
+
+Starting a new game doesn't erase the old one. Games are kept for **7 days**: open **⚙︎ Host menu → Saved games** to resume one, or tap **↩ Or pick up a recent game** on the empty lobby screen. The setup screen also lists recent games.
+
+The **⬇** button downloads a game as a file, and **⬆ Import a game file** loads one back, even on a different laptop. Exported files don't include your TMDB key. To keep games longer than 7 days, start the game with `KEEP_DAYS=30 npm start`.
+
 ## Rules in detail
 
 - **Ranked choice:** for each person's movies, everyone's first choices are counted. If one movie has a majority, it wins. If not, the movie with the fewest first choices is knocked out, and those votes go to each voter's next choice. This repeats until one movie has a majority. Ties go to the movie that ranks higher overall (Borda count), then to a coin flip. The TV shows each round.
 - **Vetoes:** vetoed movies are out before counting starts. If *every* movie in a round gets vetoed, the one with the fewest vetoes survives.
 - **Secrecy:** nobody sees anyone else's picks until the showcase.
 - **Late arrivals** can join any time with the same QR code. After picking has closed, they can still vote.
-- **Accidents:** the game is saved to `data/game.json`. If the laptop sleeps or the server restarts, run `npm start` again and everyone carries on. Phones remember who they are.
+- **Accidents:** if the laptop sleeps or the server restarts, start it again and everyone carries on. Phones remember who they are. With the tunnel, the link changes on restart: players scan the new QR code and type the same name to get their spot back.
 
 ## Host controls
 
@@ -107,6 +110,7 @@ npm test
 - `lib/game.js`: game state and rules
 - `lib/rcv.js`: instant-runoff counting
 - `lib/movies.js`: TMDB / IMDb / Wikipedia lookups
+- `lib/saves.js`: recent games, export and import
 - `public/host.*`: TV screen
 - `public/play.*`: phone app
 

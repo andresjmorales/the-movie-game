@@ -60,7 +60,7 @@ function viewSig() {
       return JSON.stringify({ ...base, r: v.round, rev: v.revealed, my: v.myBallot, el: v.eligible, voted: iVoted ? v.voted.length : 0, res: S.results[v.ownerId], editingVote, owner: player(v.ownerId) });
     }
     case 'finale': return JSON.stringify({ ...base, f: S.finale, w: S.winners.length });
-    default: return JSON.stringify({ ...base, players: S.players.length, w: S.winners });
+    default: return JSON.stringify({ ...base, players: S.players.length, w: S.winners, rv: S.reveal });
   }
 }
 
@@ -354,6 +354,10 @@ function renderVoting() {
   const movies = owner.movies;
   const roundKey = `${S.id}:${v.round}`;
 
+  if (v.revealed && !S.results[owner.id]) {
+    app.innerHTML = '<div class="screen center"><div class="big-emoji">🤫</div><h1>Votes locked in!</h1><p class="lead">All the winners get revealed at the end.</p></div>';
+    return;
+  }
   if (v.revealed) {
     const res = S.results[owner.id];
     const win = movies.find((m) => m.key === res?.winner);
@@ -458,6 +462,7 @@ function renderVoting() {
   $('#vote').onclick = async () => {
     const r = await emit(socket, 'player:ballot', { ranking: ballotDraft.order, vetoes: [...ballotDraft.vetoes] });
     if (r.ok) { editingVote = false; sfxPop(); render(true); }
+    if (r.ok && S.settings.revealMode === 'end') toast('Vote saved! Winners are revealed at the end 🤫');
   };
   if ($('#cancelEdit')) $('#cancelEdit').onclick = () => { editingVote = false; ballotDraft = null; render(true); };
 }
@@ -469,11 +474,13 @@ function renderLineup() {
   const current = f?.current && S.winners.find((w) => w.ownerId === f.current);
   const order = f ? [...f.watched, ...f.remaining] : S.winners.map((w) => w.ownerId);
   const allDone = f && !f.remaining.length;
+  const bigReveal = S.phase === 'results' && S.reveal && S.reveal.step < S.reveal.owners.length;
   app.innerHTML = `
   <div class="screen">
+    ${bigReveal ? '<div class="big-emoji">🥁</div><h1 class="center">The big reveal!</h1><p class="lead center">Eyes on the TV.</p>' : ''}
     ${current ? `<p class="lead" style="margin-bottom:8px">Now showing</p>${miniMovie(current.movie, 'now')}` : ''}
     ${allDone ? '<div class="big-emoji">🎉</div><h1 class="center">That\'s a wrap!</h1>' : ''}
-    <h2 style="margin-top:24px">The lineup</h2>
+    ${order.length ? `<h2 style="margin-top:24px">${bigReveal ? 'Revealed so far' : 'The lineup'}</h2>` : ''}
     <div class="stack" style="margin-top:12px">
       ${order.map((id) => {
     const w = S.winners.find((x) => x.ownerId === id);
