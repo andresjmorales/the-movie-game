@@ -1,0 +1,24 @@
+{
+  "name": "the-movie-game",
+  "version": "1.0.0",
+  "description": "A family movie-night party game: pitch movies, rank-choice vote, spin the wheel.",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.22.3",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.4",
+    "sortablejs": "^1.15.7"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
+  }
+}

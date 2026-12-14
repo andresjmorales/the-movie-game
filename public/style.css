@@ -1,0 +1,150 @@
+:root {
+  --bg: #0d0b14;
+  --bg2: #171325;
+  --card: #1f1a31;
+  --card2: #2a2342;
+  --line: #3a3159;
+  --text: #f5f1ff;
+  --muted: #a69cc4;
+  --gold: #ffc94a;
+  --gold2: #ff9d2e;
+  --red: #ff4d6d;
+  --green: #3ddc97;
+  --blue: #5aa9ff;
+  --radius: 16px;
+  --display: 'Bebas Neue', 'Oswald', Impact, 'Arial Narrow', sans-serif;
+  --body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: radial-gradient(1200px 700px at 50% -10%, #2b1f4f 0%, var(--bg) 60%) fixed, var(--bg);
+  color: var(--text);
+  font-family: var(--body);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+img { display: block; }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--gold); }
+
+h1, h2, h3, .display { font-family: var(--display); font-weight: 400; letter-spacing: 0.02em; margin: 0; line-height: 1; }
+.muted { color: var(--muted); }
+.gold { color: var(--gold); }
+.center { text-align: center; }
+.row { display: flex; gap: 12px; align-items: center; }
+.wrap { flex-wrap: wrap; }
+.grow { flex: 1; }
+.hidden { display: none !important; }
+
+.btn {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 14px 26px;
+  font-weight: 700;
+  font-size: 17px;
+  background: linear-gradient(135deg, var(--gold), var(--gold2));
+  color: #1b1200;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.15s ease, opacity 0.15s;
+  box-shadow: 0 6px 24px rgba(255, 170, 50, 0.25);
+  white-space: nowrap;
+}
+.btn:hover { filter: brightness(1.07); }
+.btn:active { transform: scale(0.97); }
+.btn[disabled] { opacity: 0.4; cursor: not-allowed; box-shadow: none; }
+.btn.ghost { background: transparent; color: var(--text); border: 1.5px solid var(--line); box-shadow: none; }
+.btn.ghost:hover { border-color: var(--muted); }
+.btn.danger { background: var(--red); color: white; box-shadow: none; }
+.btn.small { padding: 8px 16px; font-size: 14px; }
+.btn.big { padding: 20px 40px; font-size: 22px; }
+.btn.block { width: 100%; }
+.btn.pulse { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 201, 74, 0.55); } 50% { box-shadow: 0 0 0 16px rgba(255, 201, 74, 0); } }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border-radius: 999px;
+  background: var(--card2); border: 1px solid var(--line);
+  font-weight: 600;
+}
+.chip .dot { width: 10px; height: 10px; border-radius: 50%; }
+.chip.ok { border-color: var(--green); }
+.chip.ok::after { content: '✓'; color: var(--green); font-weight: 800; }
+
+.avatar {
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 24px;
+  box-shadow: inset 0 0 0 3px rgba(255,255,255,0.15);
+  flex: none;
+}
+
+.poster {
+  aspect-ratio: 2 / 3;
+  border-radius: 12px;
+  background: linear-gradient(160deg, #3b2f61, #1a1530);
+  object-fit: cover;
+  width: 100%;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.45);
+}
+.poster-fallback {
+  aspect-ratio: 2 / 3; border-radius: 12px; width: 100%;
+  background: linear-gradient(160deg, #3b2f61, #1a1530);
+  display: grid; place-items: center; text-align: center; padding: 12px;
+  font-family: var(--display); font-size: 24px; color: var(--muted);
+}
+
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(120px);
+  background: #2b2346; border: 1px solid var(--line); color: var(--text);
+  padding: 14px 22px; border-radius: 14px; z-index: 1000; max-width: 90vw;
+  transition: transform 0.3s cubic-bezier(.2,1.4,.4,1); box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+  font-weight: 600;
+}
+.toast.show { transform: translateX(-50%) translateY(0); }
+.toast.error { border-color: var(--red); }
+
+.toggle { position: relative; width: 56px; height: 32px; flex: none; }
+.toggle input { opacity: 0; width: 0; height: 0; }
+.toggle span {
+  position: absolute; inset: 0; border-radius: 99px; background: var(--card2); border: 1px solid var(--line);
+  transition: 0.2s; cursor: pointer;
+}
+.toggle span::before {
+  content: ''; position: absolute; width: 24px; height: 24px; left: 3px; top: 3px; border-radius: 50%;
+  background: var(--muted); transition: 0.2s;
+}
+.toggle input:checked + span { background: var(--gold); border-color: var(--gold); }
+.toggle input:checked + span::before { transform: translateX(24px); background: #1b1200; }
+
+.seg { display: inline-flex; background: var(--card2); border: 1px solid var(--line); border-radius: 999px; padding: 4px; gap: 2px; }
+.seg button {
+  border: 0; background: transparent; padding: 8px 16px; border-radius: 999px; cursor: pointer; font-weight: 700; color: var(--muted);
+}
+.seg button.on { background: var(--gold); color: #1b1200; }
+
+input[type=text], input[type=search], input[type=password], select {
+  width: 100%; padding: 14px 16px; border-radius: 12px; border: 1.5px solid var(--line);
+  background: var(--bg2); outline: none; font-size: 17px;
+}
+input:focus, select:focus { border-color: var(--gold); }
+
+.providers { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.provider { display: inline-flex; align-items: center; gap: 8px; background: var(--card2); border-radius: 12px; padding: 6px 12px 6px 6px; font-weight: 600; }
+.provider img { width: 36px; height: 36px; border-radius: 8px; }
+
+.confetti { position: fixed; inset: 0; pointer-events: none; z-index: 999; overflow: hidden; }
+.confetti i {
+  position: absolute; top: -20px; width: 10px; height: 16px; border-radius: 2px;
+  animation: fall linear forwards;
+}
+@keyframes fall { to { transform: translateY(110vh) rotate(720deg); } }
+
+@keyframes popIn { from { transform: scale(0.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes fadeUp { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+.pop { animation: popIn 0.45s cubic-bezier(.2,1.5,.4,1) both; }
+.fade-up { animation: fadeUp 0.5s ease both; }

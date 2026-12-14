@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Movie Game · Host</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🍿</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/host.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand display">🍿 The Movie Game</div>
+    <div class="row">
+      <span id="phaseLabel" class="muted"></span>
+      <button id="fsBtn" class="btn ghost small" title="Full screen (F)">⛶ Full screen</button>
+      <button id="menuBtn" class="btn ghost small">⚙︎ Host menu</button>
+    </div>
+  </header>
+  <main id="app"></main>
+
+  <dialog id="menu" class="menu">
+    <div class="row"><h2 class="grow">Host menu</h2><button class="btn ghost small" data-close>Close</button></div>
+    <div id="menuBody"></div>
+  </dialog>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/common.js"></script>
+  <script src="/host.js"></script>
+</body>
+</html>

@@ -1,0 +1,487 @@
+/* global io, Sortable, $, $$, esc, h, toast, emit, runtime, posterImg, metaLine, confetti */
+// The phone app.
+
+const socket = io();
+const app = $('#app');
+const sheet = $('#sheet');
+
+let S = null;
+let me = null; // my player record
+let lastSig = '';
+let ballotDraft = null; // { roundKey, order: [keys], vetoes: Set }
+let editingVote = false;
+let dragging = false;
+
+const store = {
+  get playerId() { return localStorage.getItem('mg-player'); },
+  set playerId(v) { if (v) localStorage.setItem('mg-player', v); else localStorage.removeItem('mg-player'); },
+  get name() { return localStorage.getItem('mg-name') || ''; },
+  set name(v) { localStorage.setItem('mg-name', v); },
+  draft() {
+    try { return JSON.parse(localStorage.getItem(`mg-draft-${me?.id}`)) || []; } catch { return []; }
+  },
+  saveDraft(d) { localStorage.setItem(`mg-draft-${me?.id}`, JSON.stringify(d)); },
+};
+
+socket.on('connect', async () => {
+  const r = await emit(socket, 'player:hello', { playerId: store.playerId });
+  if (r.ok && r.player) me = r.player;
+  else { me = null; store.playerId = null; }
+  render(true);
+});
+socket.on('disconnect', () => toast('Reconnecting…', true));
+socket.on('state', (s) => {
+  S = s;
+  if (me) {
+    const mine = S.players.find((p) => p.id === me.id);
+    if (!mine) { me = null; store.playerId = null; } // removed by host, or a new game
+    else me = { ...me, ...mine };
+  }
+  render();
+});
+
+const mePublic = () => S.players.find((p) => p.id === me?.id);
+const player = (id) => S.players.find((p) => p.id === id);
+
+function renderMe() {
+  const p = me && mePublic();
+  $('#me').innerHTML = p ? `<span>${esc(p.name)}</span><span class="avatar" style="background:${p.color}">${p.emoji}</span>` : '';
+}
+
+// Only redraw when something this phone shows actually changed.
+function viewSig() {
+  if (!S) return 'none';
+  const base = { phase: S.phase, me: me?.id, mine: mePublic(), n: S.settings.moviesPerPerson };
+  switch (S.phase) {
+    case 'showcase': return JSON.stringify({ ...base, sc: S.showcase.slide });
+    case 'voting': {
+      const v = S.voting;
+      const iVoted = v.voted.includes(me?.id);
+      return JSON.stringify({ ...base, r: v.round, rev: v.revealed, my: v.myBallot, el: v.eligible, voted: iVoted ? v.voted.length : 0, res: S.results[v.ownerId], editingVote, owner: player(v.ownerId) });
+    }
+    case 'finale': return JSON.stringify({ ...base, f: S.finale, w: S.winners.length });
+    default: return JSON.stringify({ ...base, players: S.players.length, w: S.winners });
+  }
+}
+
+function render(force = false) {
+  renderMe();
+  if (!S || dragging) return;
+  const sig = viewSig();
+  if (sig === lastSig && !force) return;
+  lastSig = sig;
+
+  if (!me) return renderJoin();
+  if (!mePublic()) { lastSig = ''; return; } // our join hasn't reached the shared state yet
+  const screens = { setup: renderWait, lobby: renderPicking, submit: renderPicking, showcase: renderShowcase, voting: renderVoting, results: renderLineup, finale: renderLineup };
+  (screens[S.phase] || renderWait)();
+}
+
+// ---------------------------------------------------------------- join
+
+function renderJoin() {
+  if (S.phase === 'setup') {
+    app.innerHTML = `<div class="screen center"><div class="big-emoji">🎬</div><h1>Almost ready</h1><p class="lead">The host is still setting up the game. This page will update by itself.</p></div>`;
+    return;
+  }
+  app.innerHTML = `
+  <div class="screen">
+    <div class="big-emoji">🍿</div>
+    <h1 class="center">Join the game</h1>
+    <p class="lead center">What should we call you?</p>
+    <form id="joinForm" class="stack">
+      <input type="text" id="name" maxlength="20" placeholder="Your name" autocomplete="nickname" value="${esc(store.name)}" required>
+      <button class="btn big block" type="submit">I'm in!</button>
+    </form>
+  </div>`;
+  $('#joinForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const name = $('#name').value.trim();
+    if (!name) return;
+    const r = await emit(socket, 'player:join', { name });
+    if (r.ok) {
+      me = r.player;
+      store.playerId = me.id;
+      store.name = name;
+      render(true);
+    }
+  };
+}
+
+function renderWait() {
+  app.innerHTML = `<div class="screen center"><div class="big-emoji">⏳</div><h1>Hang tight</h1><p class="lead">Watch the big screen!</p></div>`;
+}
+
+// ---------------------------------------------------------------- picking movies
+
+function renderPicking() {
+  const mine = mePublic();
+  const n = S.settings.moviesPerPerson;
+  if (mine.submitted) {
+    app.innerHTML = `
+    <div class="screen">
+      <div class="big-emoji">✅</div>
+      <h1 class="center">You're locked in!</h1>
+      <p class="lead center">Waiting for everyone else. Keep your picks secret until the showcase 🤫</p>
+      <div class="stack">${mine.movies.map((m) => miniMovie(m)).join('')}</div>
+      <div class="sticky-bottom"><button class="btn ghost block" id="edit">Change my picks</button></div>
+    </div>`;
+    $('#edit').onclick = async () => {
+      store.saveDraft(mine.movies.map(pickFromMovie));
+      await emit(socket, 'player:unsubmit');
+    };
+    return;
+  }
+
+  let draft = store.draft();
+  if (!draft.length && mine.movies.length) draft = mine.movies.map(pickFromMovie);
+  draft = draft.slice(0, n);
+  while (draft.length < n) draft.push(null);
+  store.saveDraft(draft);
+  const filled = draft.filter(Boolean).length;
+
+  app.innerHTML = `
+  <div class="screen">
+    <h1>Your ${n === 1 ? 'movie' : `${n} movies`}</h1>
+    <p class="lead">Pick ${n === 1 ? 'a movie' : 'movies'} you'd love to watch together. You'll pitch ${n === 1 ? 'it' : 'them'} on the big screen!</p>
+    <div class="stack">
+      ${draft.map((d, i) => (d ? `
+        <div class="slot filled" data-i="${i}">
+          <div class="num">${i + 1}</div>
+          <div class="thumb">${posterImg(d)}</div>
+          <div class="grow"><div class="t">${esc(d.title)}</div><div class="muted">${esc(d.year || '')}</div>
+            <div class="muted" style="font-size:13px;margin-top:6px">Tap to change</div></div>
+          <button class="btn ghost small" data-remove="${i}" aria-label="Remove">✕</button>
+        </div>` : `
+        <div class="slot" data-i="${i}">
+          <div class="num">${i + 1}</div><div class="plus">＋</div>
+          <div class="grow muted" style="font-weight:700">Tap to search for a movie</div>
+        </div>`)).join('')}
+    </div>
+    <div class="sticky-bottom">
+      <button class="btn big block" id="submit" ${filled === n ? '' : 'disabled'}>${filled === n ? 'Lock in my picks 🎬' : `${filled} of ${n} picked`}</button>
+    </div>
+  </div>`;
+
+  $$('.slot').forEach((el) => { el.onclick = () => openSearch(Number(el.dataset.i)); });
+  $$('[data-remove]').forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const d = store.draft();
+      d[Number(b.dataset.remove)] = null;
+      store.saveDraft(d);
+      render(true);
+    };
+  });
+  $('#submit').onclick = async () => {
+    const btn = $('#submit');
+    btn.disabled = true;
+    btn.textContent = 'Loading movie details…';
+    const r = await emit(socket, 'player:setMovies', { picks: store.draft() });
+    if (!r.ok) render(true);
+    else { sfxPop(); }
+  };
+}
+
+function pickFromMovie(m) { return { key: m.key, title: m.title, year: m.year, poster: m.poster }; }
+
+function sfxPop() { if (navigator.vibrate) navigator.vibrate(30); }
+
+function miniMovie(m, cls = '', extra = '') {
+  return `<div class="mini-movie ${cls}"><div class="thumb">${posterImg(m)}</div>
+    <div class="grow"><div class="t">${esc(m.title)}</div><div class="muted" style="font-size:14px">${metaLine(m)}</div>${extra}</div></div>`;
+}
+
+// ----- search sheet -----
+
+let searchTimer;
+let searchSeq = 0;
+
+function closeSheet() { sheet.classList.add('hidden'); sheet.innerHTML = ''; }
+
+function openSearch(slot) {
+  sheet.classList.remove('hidden');
+  sheet.innerHTML = `
+    <div class="sheet-head">
+      <input type="search" id="q" placeholder="Search movies…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <button class="btn ghost small" id="cancel">Cancel</button>
+    </div>
+    <div class="sheet-body" id="results"><p class="muted center" style="margin-top:30px">Type part of a title. Tip: add the year to narrow it down, e.g. “jumanji 1995”.</p></div>`;
+  const q = $('#q');
+  q.focus();
+  $('#cancel').onclick = closeSheet;
+  q.oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => runSearch(q.value, slot), 280);
+  };
+  q.onkeydown = (e) => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(q.value, slot); q.blur(); } };
+}
+
+async function runSearch(text, slot) {
+  const seq = ++searchSeq;
+  const box = $('#results');
+  if (!box) return;
+  // Pull a trailing year off the query and use it to filter.
+  const m = text.trim().match(/^(.*?)(?:\s+\(?((?:19|20)\d{2})\)?)?$/);
+  const query = (m?.[1] || text).trim();
+  const year = m?.[2] ? Number(m[2]) : null;
+  if (query.length < 2) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="spinner"></div>';
+  try {
+    const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`).then((r) => r.json());
+    if (seq !== searchSeq || !$('#results')) return;
+    if (res.error) throw new Error(res.error);
+    let results = res.results;
+    if (year) {
+      const exact = results.filter((r) => r.year === year);
+      results = exact.length ? exact : results.filter((r) => r.year && Math.abs(r.year - year) <= 1).concat(results);
+    }
+    if (!results.length) { box.innerHTML = '<p class="muted center" style="margin-top:30px">No matches. Try fewer words?</p>'; return; }
+    box.innerHTML = results.map((r, i) => `
+      <div class="result" data-i="${i}">
+        <div class="thumb">${posterImg(r)}</div>
+        <div class="grow"><div class="t">${esc(r.title)} <span class="y">${esc(r.year || '')}</span></div><div class="s">${esc(r.subtitle || '')}</div></div>
+      </div>`).join('');
+    $$('.result', box).forEach((el) => { el.onclick = () => openDetail(results[Number(el.dataset.i)], slot); });
+  } catch (e) {
+    if (seq === searchSeq && $('#results')) box.innerHTML = `<p class="muted center" style="margin-top:30px">${esc(e.message || 'Search failed')}</p>`;
+  }
+}
+
+async function openDetail(result, slot) {
+  const draft = store.draft();
+  const dupe = draft.some((d, i) => d && d.key === result.key && i !== slot);
+  $('.sheet-head').innerHTML = `<button class="btn ghost small" id="back">← Back</button><div class="grow"></div>`;
+  $('#results').innerHTML = '<div class="spinner"></div>';
+  $('#back').onclick = () => { openSearch(slot); };
+
+  let movie;
+  try {
+    const r = await fetch(`/api/movie/${encodeURIComponent(result.key)}`);
+    movie = await r.json();
+    if (!r.ok) throw new Error(movie.error);
+  } catch (e) {
+    $('#results').innerHTML = `<p class="muted center">${esc(e.message || 'Could not load that movie.')}</p>`;
+    return;
+  }
+  if (!$('#results')) return;
+  const prior = draft[slot];
+  let chosenPoster = prior?.key === movie.key && prior.poster ? prior.poster : movie.poster;
+
+  $('#results').innerHTML = `
+    <div class="detail-hero">
+      <div class="poster-col" id="bigPoster">${posterImg({ ...movie, poster: chosenPoster })}</div>
+      <div>
+        <h2>${esc(movie.title)}</h2>
+        <div class="detail-meta">${metaLine(movie)}</div>
+        ${movie.director ? `<div class="muted" style="margin-top:8px;font-size:14px">Dir. ${esc(movie.director)}</div>` : ''}
+        ${movie.cast?.length ? `<div class="muted" style="margin-top:4px;font-size:14px">${movie.cast.slice(0, 3).map(esc).join(', ')}</div>` : ''}
+      </div>
+    </div>
+    ${movie.plot ? `<p class="detail-plot">${esc(movie.plot.length > 420 ? `${movie.plot.slice(0, 400)}…` : movie.plot)}</p>` : ''}
+    ${movie.posters.length > 1 ? `
+      <h3 style="font-family:var(--body);font-size:15px;margin:18px 0 6px;letter-spacing:0">Choose the poster for the big screen</h3>
+      <div class="posters-pick">${movie.posters.map((p) => `<button data-p="${esc(p)}" class="${p === chosenPoster ? 'on' : ''}"><img class="poster" src="${esc(p.replace('/w500/', '/w185/'))}" loading="lazy" alt=""></button>`).join('')}</div>` : ''}
+    <p style="margin-top:14px;font-size:14px"><a href="#" id="customPoster">Use a different poster image (paste a link)…</a></p>
+    <div class="sticky-bottom">
+      ${dupe ? '<p class="center" style="color:var(--red)">You already picked this one.</p>' : ''}
+      <button class="btn big block" id="choose" ${dupe ? 'disabled' : ''}>Pick this movie</button>
+    </div>`;
+
+  $$('.posters-pick button').forEach((b) => {
+    b.onclick = () => {
+      chosenPoster = b.dataset.p;
+      $$('.posters-pick button').forEach((x) => x.classList.toggle('on', x === b));
+      $('#bigPoster').innerHTML = posterImg({ ...movie, poster: chosenPoster });
+    };
+  });
+  $('#customPoster').onclick = (e) => {
+    e.preventDefault();
+    const url = (prompt('Paste a link to a poster image (starts with https://). Tip: long-press an image in your browser and "Copy Image Address".') || '').trim();
+    if (!url) return;
+    if (!/^https:\/\//.test(url)) { toast('That link needs to start with https://', true); return; }
+    chosenPoster = url;
+    $$('.posters-pick button').forEach((x) => x.classList.remove('on'));
+    $('#bigPoster').innerHTML = posterImg({ ...movie, poster: chosenPoster });
+  };
+  $('#choose').onclick = () => {
+    const d = store.draft();
+    d[slot] = { key: movie.key, title: movie.title, year: movie.year, poster: chosenPoster };
+    store.saveDraft(d);
+    closeSheet();
+    sfxPop();
+    render(true);
+  };
+}
+
+// ---------------------------------------------------------------- showcase
+
+function renderShowcase() {
+  const { slides, slide } = S.showcase;
+  const cur = slides[slide];
+  const mine = cur.playerId === me.id;
+  const p = cur.playerId && player(cur.playerId);
+
+  if (mine) {
+    const m = cur.type === 'movie' ? p.movies[cur.index] : null;
+    app.innerHTML = `
+    <div class="screen">
+      <h1>You're up! 🎤</h1>
+      <p class="lead">${m ? `Pitch <b>${esc(m.title)}</b> to the family. Why should we watch it?` : 'Introduce your picks. Tap Next to reveal your first movie.'}</p>
+      ${m ? `${miniMovie(m)}${m.plot ? `<p class="detail-plot">${esc(m.plot)}</p>` : ''}` : ''}
+      <div class="sticky-bottom present-btns">
+        <button class="btn ghost" id="prev">←</button>
+        <button class="btn" id="next">Next →</button>
+      </div>
+    </div>`;
+    $('#prev').onclick = () => emit(socket, 'player:showcaseNav', { dir: -1 });
+    $('#next').onclick = () => emit(socket, 'player:showcaseNav', { dir: 1 });
+    return;
+  }
+  let body;
+  if (cur.type === 'end') body = '<div class="big-emoji">🗳️</div><h1 class="center">Voting starts soon</h1>';
+  else if (cur.type === 'intro') body = `<div class="big-emoji">${p.emoji}</div><h1 class="center">${esc(p.name)} is up!</h1><p class="lead center">Eyes on the big screen 👀</p>`;
+  else body = `<p class="lead">${esc(p.name)} is pitching:</p>${miniMovie(p.movies[cur.index])}`;
+  app.innerHTML = `<div class="screen">${body}</div>`;
+}
+
+// ---------------------------------------------------------------- voting
+
+function renderVoting() {
+  const v = S.voting;
+  const owner = player(v.ownerId);
+  const mine = mePublic();
+  const movies = owner.movies;
+  const roundKey = `${S.id}:${v.round}`;
+
+  if (v.revealed) {
+    const res = S.results[owner.id];
+    const win = movies.find((m) => m.key === res?.winner);
+    app.innerHTML = `<div class="screen center"><div class="big-emoji">🏆</div><p class="lead">${esc(owner.name)}'s movie is…</p>
+      <h1>${esc(win?.title || '?')}</h1><p class="lead">Look at the big screen!</p></div>`;
+    if (owner.id === me.id && win) confetti(80);
+    return;
+  }
+
+  if (!v.eligible.includes(me.id)) {
+    app.innerHTML = `
+    <div class="screen">
+      <div class="big-emoji">😎</div>
+      <h1 class="center">Your movies are up!</h1>
+      <p class="lead center">Sit back while everyone ranks your picks. No lobbying… or maybe a little.</p>
+      <div class="stack">${movies.map((m) => miniMovie(m)).join('')}</div>
+    </div>`;
+    return;
+  }
+
+  if (v.myBallot && !editingVote) {
+    app.innerHTML = `
+    <div class="screen">
+      <div class="big-emoji">🗳️</div>
+      <h1 class="center">Vote in!</h1>
+      <p class="lead center">${v.voted.length} of ${v.eligible.length} have voted.</p>
+      <div class="stack">${v.myBallot.ranking.map((k, i) => {
+    const m = movies.find((x) => x.key === k);
+    const vetoed = v.myBallot.vetoes.includes(k);
+    return miniMovie(m, '', `<div style="font-weight:800;color:${vetoed ? 'var(--red)' : 'var(--gold)'}">${vetoed ? '🚫 Vetoed' : `#${i + 1}`}</div>`);
+  }).join('')}</div>
+      <div class="sticky-bottom"><button class="btn ghost block" id="change">Change my vote</button></div>
+    </div>`;
+    $('#change').onclick = () => { editingVote = true; ballotDraft = null; render(true); };
+    return;
+  }
+
+  // Build or restore the ballot being edited.
+  if (!ballotDraft || ballotDraft.roundKey !== roundKey) {
+    ballotDraft = v.myBallot
+      ? { roundKey, order: [...v.myBallot.ranking], vetoes: new Set(v.myBallot.vetoes) }
+      : { roundKey, order: movies.map((m) => m.key), vetoes: new Set() };
+  }
+  const prevVetoes = v.myBallot ? v.myBallot.vetoes.length : 0;
+  const vetoBudget = (mine.vetoesLeft ?? 0) + prevVetoes;
+  const vetoLeft = vetoBudget - ballotDraft.vetoes.size;
+  const anyVetoes = S.settings.vetoesPerPerson > 0;
+
+  app.innerHTML = `
+  <div class="screen">
+    <h2>Rank ${esc(owner.name)}'s movies</h2>
+    <p class="lead" style="margin-bottom:10px">Drag to reorder: the one you most want to watch on top.</p>
+    ${anyVetoes ? `<p class="muted" style="margin:0 0 12px;font-size:14px">🚫 Vetoes left for the whole game: <b style="color:var(--text)">${vetoLeft}</b>${S.settings.anonymousVetoes ? ' · vetoes are anonymous' : ' · vetoes are <b>not</b> anonymous'}</p>` : ''}
+    <div class="labels"><span>Most want ↑</span></div>
+    <div class="rank-list" id="rank">
+      ${ballotDraft.order.map((k, i) => {
+    const m = movies.find((x) => x.key === k);
+    const vetoed = ballotDraft.vetoes.has(k);
+    return `<div class="rank-item ${vetoed ? 'vetoed' : ''}" data-key="${esc(k)}">
+          <div class="n">${i + 1}</div>
+          <div class="thumb">${posterImg(m)}</div>
+          <div class="grow"><div class="t">${esc(m.title)}</div><div class="muted" style="font-size:13px">${esc(m.year || '')}</div></div>
+          ${anyVetoes ? `<button class="veto-btn ${vetoed ? 'on' : ''}" data-veto="${esc(k)}" ${!vetoed && vetoLeft <= 0 ? 'disabled' : ''}>🚫 ${vetoed ? 'Vetoed' : 'Veto'}</button>` : ''}
+          <div class="grip">⠿</div>
+        </div>`;
+  }).join('')}
+    </div>
+    <div class="labels"><span>Least want ↓</span></div>
+    <div class="sticky-bottom">
+      <button class="btn big block" id="vote">Submit my vote</button>
+      ${editingVote ? '<button class="btn ghost block" id="cancelEdit" style="margin-top:10px">Keep my old vote</button>' : ''}
+    </div>
+  </div>`;
+
+  Sortable.create($('#rank'), {
+    animation: 160,
+    ghostClass: 'sortable-ghost',
+    chosenClass: 'sortable-chosen',
+    filter: '.veto-btn',
+    preventOnFilter: false,
+    onStart: () => { dragging = true; },
+    onEnd: () => {
+      dragging = false;
+      ballotDraft.order = $$('#rank .rank-item').map((el) => el.dataset.key);
+      $$('#rank .rank-item .n').forEach((n, i) => { n.textContent = i + 1; });
+      if (navigator.vibrate) navigator.vibrate(15);
+      render(); // catch up on anything that arrived mid-drag
+    },
+  });
+  $$('[data-veto]').forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const k = b.dataset.veto;
+      if (ballotDraft.vetoes.has(k)) ballotDraft.vetoes.delete(k);
+      else {
+        if (ballotDraft.vetoes.size + 1 >= movies.length) toast('Heads up: if every movie gets vetoed, the least-vetoed one survives.');
+        ballotDraft.vetoes.add(k);
+      }
+      render(true);
+    };
+  });
+  $('#vote').onclick = async () => {
+    const r = await emit(socket, 'player:ballot', { ranking: ballotDraft.order, vetoes: [...ballotDraft.vetoes] });
+    if (r.ok) { editingVote = false; sfxPop(); render(true); }
+  };
+  if ($('#cancelEdit')) $('#cancelEdit').onclick = () => { editingVote = false; ballotDraft = null; render(true); };
+}
+
+// ---------------------------------------------------------------- lineup / finale
+
+function renderLineup() {
+  const f = S.finale;
+  const current = f?.current && S.winners.find((w) => w.ownerId === f.current);
+  const order = f ? [...f.watched, ...f.remaining] : S.winners.map((w) => w.ownerId);
+  const allDone = f && !f.remaining.length;
+  app.innerHTML = `
+  <div class="screen">
+    ${current ? `<p class="lead" style="margin-bottom:8px">Now showing</p>${miniMovie(current.movie, 'now')}` : ''}
+    ${allDone ? '<div class="big-emoji">🎉</div><h1 class="center">That\'s a wrap!</h1>' : ''}
+    <h2 style="margin-top:24px">The lineup</h2>
+    <div class="stack" style="margin-top:12px">
+      ${order.map((id) => {
+    const w = S.winners.find((x) => x.ownerId === id);
+    if (!w) return '';
+    const p = player(id);
+    const done = f?.watched.includes(id);
+    return miniMovie(w.movie, done ? 'done' : '', `<div class="muted" style="font-size:13px;margin-top:4px">${p?.emoji || ''} ${esc(p?.name || '')}'s pick${done ? ' · ✓ watched' : ''}</div>`);
+  }).join('')}
+    </div>
+  </div>`;
+}
