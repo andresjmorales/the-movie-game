@@ -35,7 +35,7 @@ h1, h2, h3, .display { font-family: var(--display); font-weight: 400; letter-spa
 .center { text-align: center; }
 .row { display: flex; gap: 12px; align-items: center; }
 .wrap { flex-wrap: wrap; }
-.grow { flex: 1; }
+.grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .hidden { display: none !important; }
 
 .btn {
@@ -121,9 +121,9 @@ h1, h2, h3, .display { font-family: var(--display); font-weight: 400; letter-spa
 .toggle input:checked + span { background: var(--gold); border-color: var(--gold); }
 .toggle input:checked + span::before { transform: translateX(24px); background: #1b1200; }
 
-.seg { display: inline-flex; background: var(--card2); border: 1px solid var(--line); border-radius: 999px; padding: 4px; gap: 2px; }
+.seg { display: inline-flex; flex: none; align-self: flex-start; background: var(--card2); border: 1px solid var(--line); border-radius: 999px; padding: 4px; gap: 2px; }
 .seg button {
-  border: 0; background: transparent; padding: 8px 16px; border-radius: 999px; cursor: pointer; font-weight: 700; color: var(--muted);
+  border: 0; background: transparent; padding: 8px 16px; border-radius: 999px; cursor: pointer; font-weight: 700; color: var(--muted); white-space: nowrap;
 }
 .seg button.on { background: var(--gold); color: #1b1200; }
 

@@ -1,4 +1,4 @@
-/* global io, Sortable, $, $$, esc, h, toast, emit, runtime, posterImg, metaLine, confetti */
+/* global io, Sortable, $, $$, esc, h, toast, emit, runtime, posterImg, metaLine, confetti, pickedBy, lineupOrder, lineupText, shareText */
 // The phone app.
 
 const socket = io();
@@ -10,23 +10,26 @@ let me = null; // my player record
 let lastSig = '';
 let ballotDraft = null; // { roundKey, order: [keys], vetoes: Set }
 let editingVote = false;
+let voteRound = null; // the round this phone last drew
 let dragging = false;
 
 const store = {
-  get playerId() { return localStorage.getItem('mg-player'); },
-  set playerId(v) { if (v) localStorage.setItem('mg-player', v); else localStorage.removeItem('mg-player'); },
+  // Secret that lets this phone back in as the same player.
+  get token() { return localStorage.getItem('mg-token'); },
+  set token(v) { if (v) localStorage.setItem('mg-token', v); else localStorage.removeItem('mg-token'); },
   get name() { return localStorage.getItem('mg-name') || ''; },
   set name(v) { localStorage.setItem('mg-name', v); },
+  get draftKey() { return `mg-draft-${S?.id}-${me?.id}`; },
   draft() {
-    try { return JSON.parse(localStorage.getItem(`mg-draft-${me?.id}`)) || []; } catch { return []; }
+    try { return JSON.parse(localStorage.getItem(this.draftKey)) || []; } catch { return []; }
   },
-  saveDraft(d) { localStorage.setItem(`mg-draft-${me?.id}`, JSON.stringify(d)); },
+  saveDraft(d) { localStorage.setItem(this.draftKey, JSON.stringify(d)); },
 };
 
 socket.on('connect', async () => {
-  const r = await emit(socket, 'player:hello', { playerId: store.playerId });
+  const r = await emit(socket, 'player:hello', { token: store.token });
   if (r.ok && r.player) me = r.player;
-  else { me = null; store.playerId = null; }
+  else if (r.ok) { me = null; store.token = null; }
   render(true);
 });
 socket.on('disconnect', () => toast('Reconnecting…', true));
@@ -34,7 +37,7 @@ socket.on('state', (s) => {
   S = s;
   if (me) {
     const mine = S.players.find((p) => p.id === me.id);
-    if (!mine) { me = null; store.playerId = null; } // removed by host, or a new game
+    if (!mine) { me = null; store.token = null; } // removed by host, or a new game
     else me = { ...me, ...mine };
   }
   render();
@@ -101,7 +104,7 @@ function renderJoin() {
     const r = await emit(socket, 'player:join', { name });
     if (r.ok) {
       me = r.player;
-      store.playerId = me.id;
+      store.token = me.token;
       store.name = name;
       render(true);
     }
@@ -221,21 +224,14 @@ async function runSearch(text, slot) {
   const seq = ++searchSeq;
   const box = $('#results');
   if (!box) return;
-  // Pull a trailing year off the query and use it to filter.
-  const m = text.trim().match(/^(.*?)(?:\s+\(?((?:19|20)\d{2})\)?)?$/);
-  const query = (m?.[1] || text).trim();
-  const year = m?.[2] ? Number(m[2]) : null;
-  if (query.length < 2) { box.innerHTML = ''; return; }
+  const query = text.trim();
+  if (query.length < 2 && !/[^\x00-\x7f]/.test(query)) { box.innerHTML = ''; return; }
   box.innerHTML = '<div class="spinner"></div>';
   try {
     const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`).then((r) => r.json());
     if (seq !== searchSeq || !$('#results')) return;
     if (res.error) throw new Error(res.error);
-    let results = res.results;
-    if (year) {
-      const exact = results.filter((r) => r.year === year);
-      results = exact.length ? exact : results.filter((r) => r.year && Math.abs(r.year - year) <= 1).concat(results);
-    }
+    const { results } = res;
     if (!results.length) { box.innerHTML = '<p class="muted center" style="margin-top:30px">No matches. Try fewer words?</p>'; return; }
     box.innerHTML = results.map((r, i) => `
       <div class="result" data-i="${i}">
@@ -295,11 +291,20 @@ async function openDetail(result, slot) {
       $('#bigPoster').innerHTML = posterImg({ ...movie, poster: chosenPoster });
     };
   });
-  $('#customPoster').onclick = (e) => {
+  $('#customPoster').onclick = async (e) => {
     e.preventDefault();
     const url = (prompt('Paste a link to a poster image (starts with https://). Tip: long-press an image in your browser and "Copy Image Address".') || '').trim();
     if (!url) return;
     if (!/^https:\/\//.test(url)) { toast('That link needs to start with https://', true); return; }
+    const loads = await new Promise((resolve) => {
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.onload = () => resolve(true);
+      img.onerror = () => resolve(false);
+      img.src = url;
+    });
+    if (!loads) { toast("That link doesn't open an image. Try another one.", true); return; }
+    if (!$('#bigPoster')) return;
     chosenPoster = url;
     $$('.posters-pick button').forEach((x) => x.classList.remove('on'));
     $('#bigPoster').innerHTML = posterImg({ ...movie, poster: chosenPoster });
@@ -329,6 +334,7 @@ function renderShowcase() {
       <h1>You're up! 🎤</h1>
       <p class="lead">${m ? `Pitch <b>${esc(m.title)}</b> to the family. Why should we watch it?` : 'Introduce your picks. Tap Next to reveal your first movie.'}</p>
       ${m ? `${miniMovie(m)}${m.plot ? `<p class="detail-plot">${esc(m.plot)}</p>` : ''}` : ''}
+      ${m?.trailer ? '<button class="btn ghost block" id="trailer" style="margin-top:16px">▶ Play or stop the trailer on the TV</button>' : ''}
       <div class="sticky-bottom present-btns">
         <button class="btn ghost" id="prev">←</button>
         <button class="btn" id="next">Next →</button>
@@ -336,6 +342,7 @@ function renderShowcase() {
     </div>`;
     $('#prev').onclick = () => emit(socket, 'player:showcaseNav', { dir: -1 });
     $('#next').onclick = () => emit(socket, 'player:showcaseNav', { dir: 1 });
+    if ($('#trailer')) $('#trailer').onclick = () => emit(socket, 'player:trailer');
     return;
   }
   let body;
@@ -347,12 +354,22 @@ function renderShowcase() {
 
 // ---------------------------------------------------------------- voting
 
+function shuffled(list) {
+  const a = [...list];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
 function renderVoting() {
   const v = S.voting;
   const owner = player(v.ownerId);
   const mine = mePublic();
   const movies = owner.movies;
-  const roundKey = `${S.id}:${v.round}`;
+  const roundKey = `${S.id}:${v.ownerId}`;
+  if (voteRound !== roundKey) { voteRound = roundKey; editingVote = false; ballotDraft = null; }
 
   if (v.revealed && !S.results[owner.id]) {
     app.innerHTML = '<div class="screen center"><div class="big-emoji">🤫</div><h1>Votes locked in!</h1><p class="lead">All the winners get revealed at the end.</p></div>';
@@ -399,7 +416,8 @@ function renderVoting() {
   if (!ballotDraft || ballotDraft.roundKey !== roundKey) {
     ballotDraft = v.myBallot
       ? { roundKey, order: [...v.myBallot.ranking], vetoes: new Set(v.myBallot.vetoes) }
-      : { roundKey, order: movies.map((m) => m.key), vetoes: new Set() };
+      // Random starting order, so not dragging anything doesn't favor the presenter's first movie.
+      : { roundKey, order: shuffled(movies.map((m) => m.key)), vetoes: new Set() };
   }
   const prevVetoes = v.myBallot ? v.myBallot.vetoes.length : 0;
   const vetoBudget = (mine.vetoesLeft ?? 0) + prevVetoes;
@@ -412,7 +430,7 @@ function renderVoting() {
     <p class="lead" style="margin-bottom:10px">Drag to reorder: the one you most want to watch on top.</p>
     ${anyVetoes ? `<p class="muted" style="margin:0 0 12px;font-size:14px">🚫 Vetoes left for the whole game: <b style="color:var(--text)">${vetoLeft}</b>${S.settings.anonymousVetoes ? ' · vetoes are anonymous' : ' · vetoes are <b>not</b> anonymous'}</p>` : ''}
     <div class="labels"><span>Most want ↑</span></div>
-    <div class="rank-list" id="rank">
+    <div class="rank-list ${movies.length > 3 ? 'compact' : ''}" id="rank">
       ${ballotDraft.order.map((k, i) => {
     const m = movies.find((x) => x.key === k);
     const vetoed = ballotDraft.vetoes.has(k);
@@ -420,7 +438,7 @@ function renderVoting() {
           <div class="n">${i + 1}</div>
           <div class="thumb">${posterImg(m)}</div>
           <div class="grow"><div class="t">${esc(m.title)}</div><div class="muted" style="font-size:13px">${esc(m.year || '')}</div></div>
-          ${anyVetoes ? `<button class="veto-btn ${vetoed ? 'on' : ''}" data-veto="${esc(k)}" ${!vetoed && vetoLeft <= 0 ? 'disabled' : ''}>🚫 ${vetoed ? 'Vetoed' : 'Veto'}</button>` : ''}
+          ${anyVetoes ? `<button class="veto-btn ${vetoed ? 'on' : ''}" data-veto="${esc(k)}" ${!vetoed && vetoLeft <= 0 ? 'disabled' : ''} aria-label="${vetoed ? 'Vetoed' : 'Veto'}">🚫 <span>${vetoed ? 'Vetoed' : 'Veto'}</span></button>` : ''}
           <div class="grip">⠿</div>
         </div>`;
   }).join('')}
@@ -472,12 +490,13 @@ function renderVoting() {
 function renderLineup() {
   const f = S.finale;
   const current = f?.current && S.winners.find((w) => w.ownerId === f.current);
-  const order = f ? [...f.watched, ...f.remaining] : S.winners.map((w) => w.ownerId);
+  const order = lineupOrder(S);
   const allDone = f && !f.remaining.length;
   const bigReveal = S.phase === 'results' && S.reveal && S.reveal.step < S.reveal.owners.length;
   app.innerHTML = `
   <div class="screen">
     ${bigReveal ? '<div class="big-emoji">🥁</div><h1 class="center">The big reveal!</h1><p class="lead center">Eyes on the TV.</p>' : ''}
+    ${f?.spinning && !current ? '<div class="big-emoji">🥁</div><h1 class="center">Drumroll…</h1><p class="lead center">Eyes on the TV.</p>' : ''}
     ${current ? `<p class="lead" style="margin-bottom:8px">Now showing</p>${miniMovie(current.movie, 'now')}` : ''}
     ${allDone ? '<div class="big-emoji">🎉</div><h1 class="center">That\'s a wrap!</h1>' : ''}
     ${order.length ? `<h2 style="margin-top:24px">${bigReveal ? 'Revealed so far' : 'The lineup'}</h2>` : ''}
@@ -485,10 +504,11 @@ function renderLineup() {
       ${order.map((id) => {
     const w = S.winners.find((x) => x.ownerId === id);
     if (!w) return '';
-    const p = player(id);
     const done = f?.watched.includes(id);
-    return miniMovie(w.movie, done ? 'done' : '', `<div class="muted" style="font-size:13px;margin-top:4px">${p?.emoji || ''} ${esc(p?.name || '')}'s pick${done ? ' · ✓ watched' : ''}</div>`);
+    return miniMovie(w.movie, done ? 'done' : '', `<div class="muted" style="font-size:13px;margin-top:4px">${player(id)?.emoji || ''} ${esc(pickedBy(w, S.players))}${done ? ' · ✓ watched' : ''}</div>`);
   }).join('')}
     </div>
+    ${order.length && !bigReveal ? '<button class="btn ghost block" id="share" style="margin-top:20px">📤 Share the lineup</button>' : ''}
   </div>`;
+  if ($('#share')) $('#share').onclick = () => shareText(lineupText(S));
 }

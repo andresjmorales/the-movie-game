@@ -16,7 +16,7 @@ body { min-height: 100dvh; }
 .lead { color: var(--muted); font-size: 17px; line-height: 1.45; margin: 8px 0 20px; }
 .big-emoji { font-size: 84px; text-align: center; margin: 4vh 0 2vh; animation: bob 2s ease-in-out infinite; }
 @keyframes bob { 50% { transform: translateY(-8px); } }
-.stack { display: grid; gap: 12px; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .sticky-bottom { position: sticky; bottom: 0; padding: 14px 0 calc(14px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 35%); margin-top: 16px; }
 
 /* picking */
@@ -55,7 +55,7 @@ body { min-height: 100dvh; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* voting */
-.rank-list { display: grid; gap: 10px; }
+.rank-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .rank-item {
   display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 16px; background: var(--card);
   border: 2px solid var(--line); touch-action: none; user-select: none; -webkit-user-select: none;
@@ -71,6 +71,16 @@ body { min-height: 100dvh; }
 .veto-btn { border: 1.5px solid var(--line); background: transparent; border-radius: 999px; padding: 6px 10px; font-size: 13px; font-weight: 700; cursor: pointer; color: var(--muted); white-space: nowrap; }
 .veto-btn.on { background: var(--red); border-color: var(--red); color: white; }
 .veto-btn[disabled] { opacity: 0.35; }
+/* four or five movies: smaller rows so they fit without scrolling */
+.compact { gap: 6px; }
+.compact .rank-item { padding: 6px 10px; }
+.compact .rank-item .thumb { width: 40px; }
+@media (max-width: 380px) {
+  .rank-item { gap: 8px; }
+  .rank-item .n { width: 20px; }
+  .veto-btn { padding: 8px; }
+  .veto-btn span { display: none; }
+}
 .sortable-ghost { opacity: 0.3; }
 .sortable-chosen { transform: scale(1.03); box-shadow: 0 12px 30px rgba(0,0,0,0.5); border-color: var(--gold); }
 .labels { display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; margin: 6px 4px; }
