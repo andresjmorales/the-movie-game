@@ -53,9 +53,39 @@ function loadGame(state) {
   game.load(state);
   if (!game.state.settings.tmdbKey) game.state.settings.tmdbKey = tmdbKey;
   broadcast();
+  checkMovieData();
 }
 
 const movies = createMovieService(() => game.state.settings);
+
+// Checks the TMDB key, then brings the picks already in the game up to date
+// (streaming services for the current region, trailers, runtimes…).
+async function checkMovieData() {
+  broadcast(); // shows "checking"
+  await movies.checkKey();
+  broadcast();
+  if (movies.hasTmdb()) await refreshPicks();
+}
+
+async function refreshPicks(needed = () => true) {
+  const all = () => Object.values(game.state.players).flatMap((p) => p.movies);
+  const keys = [...new Set(all().filter(needed).map((m) => m.key))];
+  const fetchNext = async () => {
+    for (let key = keys.shift(); key; key = keys.shift()) {
+      let fresh;
+      try { fresh = await movies.details(key); } catch { continue; }
+      for (const m of all()) {
+        if (m.key !== key) continue;
+        // Keep the poster they chose, and never swap real info for a blank.
+        const known = Object.entries(fresh).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length));
+        Object.assign(m, Object.fromEntries(known), { poster: m.poster || fresh.poster, posters: undefined });
+      }
+    }
+  };
+  if (!keys.length) return;
+  await Promise.all([fetchNext(), fetchNext(), fetchNext(), fetchNext()]);
+  broadcast();
+}
 
 // ---------- network address for the QR code ----------
 function lanAddresses() {
@@ -166,7 +196,10 @@ const io = new Server(server, { cors: { origin: false } });
 // ---------- sockets ----------
 function viewFor(socket) {
   const v = game.view({ host: socket.data.isHost, playerId: socket.data.playerId });
-  if (socket.data.isHost) v.joinUrl = joinUrl(); // lets the TV redraw the QR when the tunnel comes up
+  if (socket.data.isHost) {
+    v.joinUrl = joinUrl(); // lets the TV redraw the QR when the tunnel comes up
+    v.tmdbStatus = movies.status();
+  }
   return v;
 }
 
@@ -190,17 +223,27 @@ function handler(socket, fn) {
 }
 
 const HOST_ACTIONS = {
-  settings: (g, p) => g.updateSettings(p.settings || {}),
+  settings: (g, p) => {
+    const { tmdbKey, region } = g.state.settings;
+    g.updateSettings(p.settings || {});
+    if (g.state.settings.tmdbKey !== tmdbKey || g.state.settings.region !== region) checkMovieData();
+  },
   openLobby: (g) => g.openLobby(),
   startSubmissions: (g) => g.startSubmissions(),
-  startShowcase: (g) => g.startShowcase(),
+  startShowcase: (g) => {
+    g.startShowcase();
+    refreshPicks((m) => !m.plot); // the first lookup may have failed
+  },
   showcaseNav: (g, p) => g.navShowcase(p.dir),
   gotoSlide: (g, p) => g.gotoSlide(p.slide),
   startVoting: (g) => g.startVoting(),
   reveal: (g) => g.reveal(),
   nextRound: (g) => g.nextRound(),
+  reopenRound: (g) => g.reopenRound(),
   startFinale: (g) => g.startFinale(),
   spin: (g) => g.spin(),
+  spinShown: (g, p) => g.spinShown(p.spinId),
+  unwatch: (g, p) => g.unwatch(p.playerId),
   markWatched: (g) => g.markWatched(),
   putBack: (g) => g.putBack(),
   generateOrders: (g) => g.generateOrders(3),
@@ -209,11 +252,7 @@ const HOST_ACTIONS = {
   setPhase: (g, p) => g.setPhase(p.phase),
   removePlayer: (g, p) => g.removePlayer(p.playerId),
   movePlayer: (g, p) => g.movePlayer(p.playerId, p.dir),
-  newGame: (g) => {
-    const { settings } = g.state;
-    g.load(newState(settings));
-    g.state.phase = 'lobby';
-  },
+  newGame: (g, p) => g.newGame({ keepPlayers: Boolean(p.keepPlayers) }),
   revealStep: (g, p) => g.revealStep(p.dir),
 };
 
@@ -230,12 +269,10 @@ io.on('connection', (socket) => {
     fn(game, p);
   }));
 
-  socket.on('player:hello', handler(socket, ({ playerId }) => {
-    if (playerId && game.state.players[playerId]) {
-      socket.data.playerId = playerId;
-      return { player: game.state.players[playerId] };
-    }
-    return { player: null };
+  socket.on('player:hello', handler(socket, ({ token }) => {
+    const player = token ? game.playerByToken(String(token)) : null;
+    if (player) socket.data.playerId = player.id;
+    return { player };
   }));
 
   socket.on('player:join', handler(socket, ({ name }) => {
@@ -243,7 +280,7 @@ io.on('connection', (socket) => {
     // cleared browser…): hand that player back instead of refusing the name.
     const wanted = String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
     const existing = Object.values(game.state.players).find((p) => p.name.toLowerCase() === wanted);
-    const online = existing && [...io.sockets.sockets.values()].some((s) => s.data.playerId === existing.id);
+    const online = existing && [...io.sockets.sockets.values()].some((s) => s !== socket && s.data.playerId === existing.id);
     if (existing && !online) {
       socket.data.playerId = existing.id;
       return { player: existing };
@@ -278,6 +315,13 @@ io.on('connection', (socket) => {
   }));
 
   socket.on('player:showcaseNav', handler(socket, ({ dir }) => game.navShowcase(dir, socket.data.playerId)));
+
+  // The presenter's phone starts or stops the trailer on the TV.
+  socket.on('player:trailer', handler(socket, () => {
+    const slide = game.state.phase === 'showcase' && game.showcaseSlides()[game.state.showcase.slide];
+    if (!slide || slide.type !== 'movie' || slide.playerId !== socket.data.playerId) throw new GameError('Not your turn to present.');
+    for (const s of io.sockets.sockets.values()) if (s.data.isHost) s.emit('trailer');
+  }));
 
   socket.on('player:leave', handler(socket, () => {
     if (socket.data.playerId && ['lobby', 'submit'].includes(game.state.phase)) game.removePlayer(socket.data.playerId);
@@ -343,7 +387,11 @@ server.listen(PORT, () => {
   if (others.length && !process.env.PUBLIC_URL) {
     console.log(`   (other network addresses: ${others.map((a) => `${a.address} [${a.name}]`).join(', ')})`);
   }
-  console.log(`   Movie data: ${movies.hasTmdb() ? 'TMDB (full details + streaming info)' : 'IMDb search + Wikipedia (add a TMDB key in settings for more detail)'}`);
+  checkMovieData().then(() => console.log(`   Movie data: ${{
+    ok: 'TMDB (full details + streaming info)',
+    none: 'IMDb search + Wikipedia (add a TMDB key in settings for more detail)',
+    invalid: "⚠️  TMDB didn't accept your key. Using IMDb search + Wikipedia instead",
+  }[movies.status()] || "⚠️  TMDB can't be reached right now. Check the internet connection"}`));
   if (USE_TUNNEL) {
     console.log('\n   Starting the tunnel… (the QR code updates by itself when it is ready)');
     startTunnel();

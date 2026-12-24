@@ -4,9 +4,9 @@ A party game for picking what to watch on a family trip. One laptop is the host 
 
 1. **Join:** the TV shows a QR code. Everyone scans it and types their name.
 2. **Pick:** each person searches for their movies on their phone (3 by default), picks the right year and can choose a different poster.
-3. **Showcase:** the TV turns into a slideshow: plot, cast, rating and a big poster for each pick. Each person pitches their own movies and can click through their slides from their phone.
+3. **Showcase:** the TV turns into a slideshow: plot, cast, rating and a big poster for each pick. Each person pitches their own movies and can click through their slides and play the trailer from their phone.
 4. **Vote:** one round per person. Everyone drags that person's movies into order on their phone, from most to least wanted. Votes are counted as ranked choice (instant runoff). Each person also gets a few **vetoes** for the whole game: a vetoed movie can't win, whatever the votes say.
-5. **Lineup:** each person ends up with one winning movie.
+5. **Lineup:** each person ends up with one winning movie. Anyone can share the list from their phone.
 6. **Watch order:** spin a wheel, pull a slot-machine reel, flip a mystery card, or shuffle a few full watch orders and pick one. The winner's screen shows **where it's streaming**.
 
 | TV: lobby | TV: showcase |
@@ -53,9 +53,9 @@ Everything is set on the host's first screen. The **⚙︎ Host menu** can chang
 
 | Setting | Default | What it does |
 |---|---|---|
-| Movies per person | 3 | 1–5. Locked once people start picking. |
+| Movies per person | 3 | 1–5. Locked once someone locks in their picks. |
 | Vetoes per person | 1 | 0–3, for the **whole game**. Changing your vote in a round gives back the vetoes you used in it. |
-| Anonymous vetoes | on | Hides who vetoed what, and how many vetoes others have left. |
+| Anonymous vetoes | on | Hides who vetoed what, and how many vetoes others have left (on the TV too). |
 | Vote for your own movies | off | When off, you sit out the round for your own movies. |
 | Reveal winners | After each vote | **After each vote:** the winner is shown right after each person's round. **All at the end:** votes stay secret, then a "big reveal" walks through everyone's winner one by one. |
 | Watch-order reveal | Wheel | Wheel, Slot reel, Mystery cards or Shuffle orders. You can also switch on the last screen. |
@@ -65,15 +65,17 @@ Everything is set on the host's first screen. The **⚙︎ Host menu** can chang
 
 The game works with no setup: search uses IMDb's public search suggestions and plots come from Wikipedia.
 
-For runtime, genres, rating, age certificate, director, **extra posters to choose from** and **streaming services** on the winner screen, add a free TMDB key:
+For runtime, genres, rating, age certificate, director, **trailers on the TV**, **extra posters to choose from** and **streaming services** on the winner screen, add a free TMDB key:
 
 1. Create an account at [themoviedb.org](https://www.themoviedb.org/signup).
 2. Go to **Settings → API** and request a key (the "Developer" option, personal use).
 3. Paste either the "API Key" or the "API Read Access Token" into the setup screen. You can also start the game with `TMDB_API_KEY=... npm start`.
 
+The screen tells you whether TMDB accepted the key. You can add or change it mid-game from the **⚙︎ Host menu**: movies already picked are updated too.
+
 Streaming data comes from TMDB, which gets it from JustWatch. Set the 2-letter region to the country you're in (for example `US`, `MX` or `GB`).
 
-Without TMDB, players can still choose a poster: on the movie screen, tap **"Use a different poster image"** and paste an image link.
+Without TMDB, the trailer button opens a YouTube search, and players can still choose a poster: on the movie screen, tap **"Use a different poster image"** and paste an image link.
 
 ## Saved games
 
@@ -83,18 +85,26 @@ Starting a new game doesn't erase the old one. Games are kept for **7 days**: op
 
 The **⬇** button downloads a game as a file, and **⬆ Import a game file** loads one back, even on a different laptop. Exported files don't include your TMDB key. To keep games longer than 7 days, start the game with `KEEP_DAYS=30 npm start`.
 
+## Playing again
+
+When everything's been watched, **Play again with the same people** starts a new game with everyone still in, so nobody has to rejoin. It's also in the **⚙︎ Host menu**. The finished game stays in Saved games.
+
 ## Rules in detail
 
 - **Ranked choice:** for each person's movies, everyone's first choices are counted. If one movie has a majority, it wins. If not, the movie with the fewest first choices is knocked out, and those votes go to each voter's next choice. This repeats until one movie has a majority. Ties go to the movie that ranks higher overall (Borda count), then to a coin flip. The TV shows each round.
 - **Vetoes:** vetoed movies are out before counting starts. If *every* movie in a round gets vetoed, the one with the fewest vetoes survives.
+- **Same movie twice:** if one movie wins for two people, it's in the lineup once, as a shared pick.
+- **Ballots** start in a random order, so submitting without dragging doesn't favor anyone.
 - **Secrecy:** nobody sees anyone else's picks until the showcase.
 - **Late arrivals** can join any time with the same QR code. After picking has closed, they can still vote.
 - **Accidents:** if the laptop sleeps or the server restarts, start it again and everyone carries on. Phones remember who they are. With the tunnel, the link changes on restart: players scan the new QR code and type the same name to get their spot back.
 
 ## Host controls
 
-- **← / →**, **Space**, or a presentation clicker (Page Up/Down) moves through the showcase. The person presenting can also tap **Next** on their phone.
-- **Space** on the last screen spins the wheel, reel or cards.
+- **→**, **Space** or a presentation clicker (Page Down) presses the main button on every screen: next slide, reveal, next round, spin. **←** (Page Up) goes back in the showcase and the big reveal. The person presenting can also tap **Next** on their phone.
+- "We watched it!" always needs a real click. If you clicked it by mistake, press **↩** next to the movie in the lineup.
+- **T** plays or stops the trailer.
+- **↩ Reopen voting** undoes a reveal that came too early. The votes already in are kept.
 - **F** toggles full screen.
 - **⚙︎ Host menu:** reorder or remove players, change rules, jump to any stage, or start a new game.
 

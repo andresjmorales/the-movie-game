@@ -1,4 +1,4 @@
-/* global io, $, $$, esc, h, toast, emit, runtime, posterImg, metaLine, confetti, sfx */
+/* global io, $, $$, esc, h, toast, emit, runtime, posterImg, metaLine, confetti, sfx, pickedBy, lineupText, shareText */
 // The big-screen host view.
 
 const HOST_KEY = new URLSearchParams(location.search).get('key');
@@ -8,7 +8,7 @@ const app = $('#app');
 let S = null; // latest state from the server
 let lastSig = '';
 let joinInfo = null;
-const anim = { lastSpinId: null, busy: false, cardIndex: null, wheelAngle: 0, revealShown: null };
+const anim = { lastSpinId: null, busy: false, cardIndex: null, wheelAngle: 0, revealShown: null, slide: null };
 
 const act = (type, extra = {}) => emit(socket, 'host:action', { type, ...extra });
 const player = (id) => S.players.find((p) => p.id === id);
@@ -26,13 +26,28 @@ const PHASE_LABELS = {
   voting: 'Voting', results: 'Results', finale: 'Watch order',
 };
 
-function render(force = false) {
+// Redrawing would throw away half-typed text, or the button under a mouse press.
+let pressing = false;
+const typing = () => Boolean(document.activeElement?.matches('input[type=text], input[type=password]'));
+document.addEventListener('pointerdown', () => { pressing = true; });
+for (const ev of ['pointerup', 'pointercancel']) {
+  document.addEventListener(ev, () => setTimeout(() => { pressing = false; render(); }, 50));
+}
+document.addEventListener('focusout', () => setTimeout(render, 50));
+window.addEventListener('blur', () => { pressing = false; });
+
+function render() {
   if (!S) return;
+  $$('.tmdb-status').forEach((el) => { el.innerHTML = tmdbStatusHtml(); });
   $('#phaseLabel').textContent = PHASE_LABELS[S.phase] || '';
   if (S.phase === 'finale' && anim.busy) return; // don't clobber a running animation
-  const sig = JSON.stringify(S);
-  if (sig === lastSig && !force) return;
+  if (typing() || pressing) return;
+  // `shown` only matters to phones; redrawing for it would replay the winner's entrance.
+  const sig = JSON.stringify(S, (k, v) => (k === 'shown' || k === 'spinning' ? undefined : v));
+  if (sig === lastSig) return;
   lastSig = sig;
+  if (trailer && trailer.on !== nowOn()) closeTrailer();
+  if (S.phase !== 'showcase') anim.slide = null;
   const screens = { setup: renderSetup, lobby: renderLobby, submit: renderLobby, showcase: renderShowcase, voting: renderVoting, results: renderResults, finale: renderFinale };
   screens[S.phase]();
   if ($('#menu').open) renderMenu();
@@ -54,11 +69,28 @@ function toggle(name, value) {
   return `<label class="toggle"><input type="checkbox" data-setting="${name}" ${value ? 'checked' : ''}><span></span></label>`;
 }
 
+function tmdbStatusHtml() {
+  return {
+    ok: '✅ TMDB connected.',
+    checking: '⏳ Checking your TMDB key…',
+    invalid: "❌ TMDB didn't accept that key. Using IMDb search + Wikipedia instead.",
+    unreachable: "⚠️ Can't reach TMDB right now. Check the internet connection.",
+  }[S.tmdbStatus] || 'Using IMDb search + Wikipedia.';
+}
+
+function tmdbInputs(st) {
+  return `<div class="row">
+        <input type="password" data-setting="tmdbKey" placeholder="TMDB API key or read access token" value="${esc(st.tmdbKey || '')}" autocomplete="off">
+        <input type="text" data-setting="region" value="${esc(st.region)}" maxlength="2" style="width:80px;text-align:center" title="Streaming region (country code)">
+      </div>
+      <p><span class="tmdb-status">${tmdbStatusHtml()}</span> Streaming region: <b>${esc(st.region)}</b></p>`;
+}
+
 function settingsHtml(st, { locked = false } = {}) {
   return `
   <div class="settings">
     <div class="card setting">
-      <div><h3>Movies per person</h3><p>How many movies everyone pitches.${locked ? ' (Locked once picking starts.)' : ''}</p></div>
+      <div><h3>Movies per person</h3><p>How many movies everyone pitches.${locked ? ' (Locked: someone has locked in their picks.)' : ''}</p></div>
       ${locked ? `<div class="display" style="font-size:40px">${st.moviesPerPerson}</div>` : seg('moviesPerPerson', st.moviesPerPerson, [1, 2, 3, 4, 5])}
     </div>
     <div class="card setting">
@@ -73,7 +105,7 @@ function settingsHtml(st, { locked = false } = {}) {
       <div><h3>Vote for your own movies</h3><p>Off: you sit out the round for your own picks.</p></div>
       ${toggle('allowSelfVote', st.allowSelfVote)}
     </div>
-    <div class="card setting">
+    <div class="card setting col">
       <div><h3>Reveal winners</h3><p>Right after each person's vote, or keep them all secret for one big reveal at the end.</p></div>
       <div class="seg">${[['each', 'After each vote'], ['end', 'All at the end']].map(([v, l]) => `<button data-reveal="${v}" class="${st.revealMode === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     </div>
@@ -84,11 +116,7 @@ function settingsHtml(st, { locked = false } = {}) {
     <div class="card setting col">
       <div><h3>Movie data (optional)</h3>
         <p>Works without this. Paste a free <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">TMDB API key</a> for runtimes, genres, ratings, extra poster choices and where-to-stream info.</p></div>
-      <div class="row">
-        <input type="password" data-setting="tmdbKey" placeholder="TMDB API key or read access token" value="${esc(st.tmdbKey || '')}" autocomplete="off">
-        <input type="text" data-setting="region" value="${esc(st.region)}" maxlength="2" style="width:80px;text-align:center" title="Streaming region (country code)">
-      </div>
-      <p>${st.hasTmdb ? '✅ TMDB connected' : 'Using IMDb search + Wikipedia.'} Streaming region: <b>${esc(st.region)}</b></p>
+      ${tmdbInputs(st)}
     </div>
   </div>`;
 }
@@ -102,6 +130,7 @@ function bindSettings(root) {
   }));
   $$('input[type=text][data-setting], input[type=password][data-setting]', root).forEach((i) => i.addEventListener('change', () => {
     act('settings', { settings: { [i.dataset.setting]: i.value } });
+    i.blur();
   }));
   $$('[data-finale]', root).forEach((b) => b.addEventListener('click', () => act('settings', { settings: { finaleMode: b.dataset.finale } })));
   $$('[data-reveal]', root).forEach((b) => b.addEventListener('click', () => act('settings', { settings: { revealMode: b.dataset.reveal } })));
@@ -170,7 +199,7 @@ function renderSetup() {
   <section class="screen">
     <h1 class="screen-title">Tonight's game settings</h1>
     <div class="screen-sub">Pick the rules, then open the lobby and put this on the big screen.</div>
-    ${settingsHtml(S.settings)}
+    ${settingsHtml(S.settings, { locked: S.moviesLocked })}
     <div id="recent" class="card" style="margin-top:18px"></div>
     <div class="footer-actions"><button class="btn big" id="open">Open the lobby →</button></div>
   </section>`;
@@ -221,7 +250,7 @@ function renderLobby() {
     </div>
     <div class="footer-actions">
       <span class="muted">${total ? `${ready} of ${total} ready` : ''}</span>
-      <button class="btn big ${ready && ready === total ? 'pulse' : ''}" id="go" ${ready ? '' : 'disabled'}>Showtime! Present the picks →</button>
+      <button class="btn big ${ready && ready === total ? 'pulse' : ''}" id="go" data-primary ${ready ? '' : 'disabled'}>Showtime! Present the picks →</button>
     </div>
   </section>`;
   getJoinInfo().then((info) => {
@@ -243,13 +272,16 @@ function renderLobby() {
 
 function renderShowcase() {
   const { slides, slide } = S.showcase;
+  // Slide in only when the slide changes, not when e.g. someone joins.
+  const enter = anim.slide === slide ? '' : 'slide-enter';
+  anim.slide = slide;
   const cur = slides[slide];
   const p = cur.playerId && player(cur.playerId);
   let body = '';
 
   if (cur.type === 'intro') {
     body = `
-    <div class="slide intro slide-enter">
+    <div class="slide intro ${enter}">
       <div class="bg" style="background:${p.color}"></div>
       <div class="content">
         <div class="avatar pop" style="background:${p.color}">${p.emoji}</div>
@@ -261,7 +293,7 @@ function renderShowcase() {
   } else if (cur.type === 'movie') {
     const m = p.movies[cur.index];
     body = `
-    <div class="slide movie slide-enter">
+    <div class="slide movie ${enter}">
       <div class="bg" style="background-image:url('${esc(m.backdrop || m.poster || '')}')"></div>
       <div class="content">
         <div class="poster-col">${posterImg(m)}</div>
@@ -276,17 +308,18 @@ function renderShowcase() {
             ${m.director ? `<div>Directed by <b>${esc(m.director)}</b></div>` : ''}
             ${m.cast?.length ? `<div>Starring <b>${m.cast.map(esc).join(', ')}</b></div>` : ''}
           </div>
+          ${trailerButton(m)}
         </div>
       </div>
     </div>`;
   } else {
     body = `
-    <div class="slide intro slide-enter">
+    <div class="slide intro ${enter}">
       <div class="content">
         <div class="count">That's every pick!</div>
         <h1>Time to vote</h1>
         <div class="screen-sub">Grab your phones. Each person's movies get their own round.</div>
-        <div><button class="btn big pulse" id="startVoting">Start voting →</button></div>
+        <div><button class="btn big pulse" id="startVoting" data-primary>Start voting →</button></div>
       </div>
     </div>`;
   }
@@ -307,8 +340,59 @@ function renderShowcase() {
   $('#prev').onclick = () => act('showcaseNav', { dir: -1 });
   $('#next').onclick = () => act('showcaseNav', { dir: 1 });
   $$('.dots i[data-i]').forEach((d) => { d.onclick = () => act('gotoSlide', { slide: Number(d.dataset.i) }); });
+  bindTrailer();
   if ($('#startVoting')) $('#startVoting').onclick = () => act('startVoting');
 }
+
+// ---------------------------------------------------------------- trailers
+
+let trailer = null; // { el, on }: the open player and the screen it belongs to
+
+// The movie in the spotlight: the current slide, or the finale's winner.
+function spotlight() {
+  if (S.phase === 'showcase') {
+    const cur = S.showcase.slides[S.showcase.slide];
+    return cur.type === 'movie' ? player(cur.playerId).movies[cur.index] : null;
+  }
+  return S.phase === 'finale' && !anim.busy ? winnerOf(S.finale.current)?.movie : null;
+}
+const nowOn = () => [S.id, S.phase, S.showcase?.slide, spotlight()?.key].join();
+
+function trailerButton(m) {
+  return `<div style="margin-top:2.5vh"><button class="btn ghost small" id="trailer">▶ ${m.trailer ? 'Play the trailer' : 'Find the trailer on YouTube ↗'}</button></div>`;
+}
+function bindTrailer() {
+  if ($('#trailer')) $('#trailer').onclick = toggleTrailer;
+}
+
+function closeTrailer() {
+  trailer?.el.remove();
+  trailer = null;
+}
+
+function toggleTrailer() {
+  if (trailer) return closeTrailer();
+  const m = spotlight();
+  if (!m) return;
+  if (!m.trailer) {
+    window.open(`https://www.youtube.com/results?search_query=${encodeURIComponent(`${m.title} ${m.year || ''} trailer`)}`, '_blank', 'noopener');
+    return;
+  }
+  const el = h(`
+  <div class="trailer">
+    <iframe src="https://www.youtube-nocookie.com/embed/${esc(m.trailer)}?autoplay=1&rel=0" title="${esc(m.title)} trailer"
+      allow="autoplay; encrypted-media; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    <div class="row">
+      <span class="grow muted">${esc(m.title)}</span>
+      <a class="muted" href="https://www.youtube.com/watch?v=${esc(m.trailer)}" target="_blank" rel="noopener">Won't play? Open on YouTube ↗</a>
+      <button class="btn small" id="closeTrailer">Close</button>
+    </div>
+  </div>`);
+  document.body.appendChild(el);
+  trailer = { el, on: nowOn() };
+  $('#closeTrailer').onclick = closeTrailer;
+}
+socket.on('trailer', () => { if (S) toggleTrailer(); });
 
 // ---------------------------------------------------------------- voting
 
@@ -326,7 +410,8 @@ function renderVoting() {
   let footer;
   if (revealed) {
     lower = revealDetails(owner, result);
-    footer = `<button class="btn big" id="next">${isLast ? 'See the final lineup →' : `Next: ${nextName}'s movies →`}</button>`;
+    footer = `<button class="btn ghost" id="reopen">↩ Reopen voting</button>
+      <button class="btn big" id="next" data-primary>${isLast ? 'See the final lineup →' : `Next: ${nextName}'s movies →`}</button>`;
   } else {
     lower = `<div class="voters">${v.eligible.map((id) => {
       const p = player(id);
@@ -334,10 +419,12 @@ function renderVoting() {
     }).join('')}</div>
     ${!S.settings.allowSelfVote ? `<div class="center muted" style="margin-top:12px">${esc(owner.name)} sits this round out.</div>` : ''}
     ${atEnd ? '<div class="center gold" style="margin-top:12px">🤫 Winners stay secret until the big reveal at the end</div>' : ''}`;
-    footer = `<span class="muted">${v.voted.length} of ${v.eligible.length} voted · rank them on your phone</span>
+    anim.revealShown = null; // a reopened round gets its confetti again
+    footer = `${v.round > 0 ? `<button class="btn ghost" id="reopen">↩ Back to ${esc(player(v.owners[v.round - 1])?.name || '')}'s round</button>` : ''}
+      <span class="muted">${v.voted.length} of ${v.eligible.length} voted · rank them on your phone</span>
       ${atEnd
-    ? `<button class="btn big ${allIn ? 'pulse' : ''}" id="lock">${isLast ? 'Lock in votes · on to the big reveal →' : `Lock in votes · next: ${nextName} →`}</button>`
-    : `<button class="btn big ${allIn ? 'pulse' : ''}" id="reveal">Reveal the winner 🥁</button>`}`;
+    ? `<button class="btn big ${allIn ? 'pulse' : ''}" id="lock" data-primary>${isLast ? 'Lock in votes · on to the big reveal →' : `Lock in votes · next: ${nextName} →`}</button>`
+    : `<button class="btn big ${allIn ? 'pulse' : ''}" id="reveal" data-primary>Reveal the winner 🥁</button>`}`;
   }
 
   app.innerHTML = `
@@ -352,7 +439,12 @@ function renderVoting() {
   if ($('#reveal')) $('#reveal').onclick = () => { if (checkAll('Reveal')) act('reveal'); };
   if ($('#lock')) $('#lock').onclick = () => { if (checkAll('Lock in')) act('nextRound'); };
   if ($('#next')) $('#next').onclick = () => act('nextRound');
+  bindReopen();
   if (revealed) celebrate(`${S.id}:vote:${v.round}`);
+}
+
+function bindReopen() {
+  if ($('#reopen')) $('#reopen').onclick = () => act('reopenRound');
 }
 
 function revealHead(owner, kicker) {
@@ -414,9 +506,8 @@ function celebrate(key) {
 // ---------------------------------------------------------------- results
 
 function lineupItem(w, watched = false) {
-  const p = player(w.ownerId);
   return `<div class="lineup-item pop ${watched ? 'watched' : ''}">${posterImg(w.movie)}<div class="t">${esc(w.movie.title)}</div>
-    <div class="by"><span class="avatar" style="background:${p?.color};width:26px;height:26px;font-size:14px">${p?.emoji || ''}</span>${esc(p?.name || '')}</div></div>`;
+    <div class="by">${w.owners.map(player).filter(Boolean).map((p) => `<span class="avatar" style="background:${p.color};width:26px;height:26px;font-size:14px">${p.emoji}</span>${esc(p.name)}`).join(' & ')}</div></div>`;
 }
 
 function renderResults() {
@@ -431,8 +522,10 @@ function renderResults() {
       <div style="font-size:110px">🥁</div>
       <h1 class="screen-title">The big reveal</h1>
       <div class="screen-sub">All the votes are in. Let's find out which movie each person gets!</div>
-      <div style="margin-top:5vh"><button class="btn big pulse" id="fwd">Reveal ${esc(player(owners[0])?.name || '')}'s winner →</button></div>
+      <div style="margin-top:5vh"><button class="btn big pulse" id="fwd" data-primary>Reveal ${esc(player(owners[0])?.name || '')}'s winner →</button></div>
+      <div style="margin-top:2vh"><button class="btn ghost small" id="reopen">↩ Reopen the last vote</button></div>
     </section>`;
+    bindReopen();
     $('#fwd').onclick = () => act('revealStep', { dir: 1 });
     return;
   }
@@ -445,8 +538,8 @@ function renderResults() {
       <div class="vote-movies">${revealCards(owner, result)}</div>
       ${result ? revealDetails(owner, result) : ''}
       <div class="footer-actions">
-        <button class="btn ghost" id="back">← Back</button>
-        <button class="btn big" id="fwd">${step + 1 < n ? `Next: ${esc(player(owners[step + 1])?.name || '')}'s winner →` : 'See the final lineup →'}</button>
+        <button class="btn ghost" id="back" data-back>← Back</button>
+        <button class="btn big" id="fwd" data-primary>${step + 1 < n ? `Next: ${esc(player(owners[step + 1])?.name || '')}'s winner →` : 'See the final lineup →'}</button>
       </div>
     </section>`;
     $('#back').onclick = () => act('revealStep', { dir: -1 });
@@ -458,14 +551,17 @@ function renderResults() {
   app.innerHTML = `
   <section class="screen">
     <h1 class="screen-title center">The vacation lineup 🍿</h1>
-    <div class="screen-sub center">${S.winners.length} movie${S.winners.length === 1 ? '' : 's'}, one from each person.</div>
+    <div class="screen-sub center">${S.winners.length} movie${S.winners.length === 1 ? '' : 's'}, ${S.winners.some((w) => w.owners.length > 1) ? 'and some of you had the same idea!' : 'one from each person.'}</div>
     <div class="lineup">${S.winners.map((w, i) => lineupItem(w).replace('pop', `pop" style="animation-delay:${i * 0.15}s`)).join('')}</div>
     <div class="footer-actions">
-      ${atEnd ? '<button class="btn ghost" id="back">← Back</button>' : ''}
-      <button class="btn big pulse" id="go">What do we watch first? →</button>
+      ${atEnd ? '<button class="btn ghost" id="back" data-back>← Back</button>' : '<button class="btn ghost" id="reopen">↩ Reopen the last vote</button>'}
+      ${S.winners.length ? '<button class="btn ghost" id="copy">📋 Copy the lineup</button>' : ''}
+      <button class="btn big pulse" id="go" data-primary>What do we watch first? →</button>
     </div>
   </section>`;
   if ($('#back')) $('#back').onclick = () => act('revealStep', { dir: -1 });
+  bindReopen();
+  if ($('#copy')) $('#copy').onclick = () => shareText(lineupText(S), { menu: false });
   $('#go').onclick = () => act('startFinale');
 }
 
@@ -491,14 +587,14 @@ function renderFinale() {
   if (!f.remaining.length) {
     stage = `<div class="center"><div style="font-size:120px">🎉</div><h1 class="screen-title">That's a wrap!</h1>
       <div class="screen-sub">You watched all ${f.watched.length} movies. Same time next vacation?</div>
-      <div style="margin-top:3vh"><button class="btn" id="newGame">Start a new game</button></div></div>`;
+      <div style="margin-top:3vh"><button class="btn big" id="again">Play again with the same people</button></div></div>`;
   } else if (mode === 'wheel') {
     stage = `<div class="wheel-wrap"><div class="wheel-pointer">▼</div><canvas id="wheel" width="1000" height="1000"></canvas>
       <button class="wheel-hub" id="hub" title="Spin!">🍿</button></div>
-      <div style="margin-top:3vh"><button class="btn big" id="spin">Spin the wheel!</button></div>`;
+      <div style="margin-top:3vh"><button class="btn big" id="spin" data-primary>Spin the wheel!</button></div>`;
   } else if (mode === 'slots') {
     stage = `<div class="slots" id="slots"><div class="strip" id="strip"><div class="poster-fallback" style="font-size:80px">🎰</div></div></div>
-      <div style="margin-top:4vh"><button class="btn big" id="spin">Pull the lever!</button></div>`;
+      <div style="margin-top:4vh"><button class="btn big" id="spin" data-primary>Pull the lever!</button></div>`;
   } else if (mode === 'cards') {
     stage = `<div class="screen-sub" style="margin-bottom:3vh">Pick a card, any card…</div>
       <div class="cards" id="cards">${items.map((_, i) => `<div class="flip" data-i="${i}"><div class="face back">🎬</div><div class="face front"></div></div>`).join('')}</div>`;
@@ -519,7 +615,8 @@ function renderFinale() {
   </section>`;
 
   $$('#modes button').forEach((b) => { b.onclick = () => act('settings', { settings: { finaleMode: b.dataset.mode } }); });
-  if ($('#newGame')) $('#newGame').onclick = () => { if (confirm('Start a brand-new game? This clears all players and picks.')) act('newGame'); };
+  if ($('#again')) $('#again').onclick = playAgain;
+  $$('[data-unwatch]').forEach((b) => { b.onclick = () => act('unwatch', { playerId: b.dataset.unwatch }); });
   const doSpin = () => { sfx.unlock(); act('spin'); };
   if ($('#spin')) $('#spin').onclick = doSpin;
   if ($('#hub')) $('#hub').onclick = doSpin;
@@ -554,10 +651,14 @@ function renderFinale() {
   }
 }
 
+function playAgain() {
+  if (confirm('Start a new game with the same people? Everyone picks new movies. This game stays in Saved games.')) act('newGame', { keepPlayers: true });
+}
+
 function miniItem(w, done) {
   if (!w) return '';
-  const p = player(w.ownerId);
-  return `<div class="mini ${done ? 'done' : ''}">${posterImg(w.movie)}<div><div class="t">${esc(w.movie.title)}</div><div class="muted" style="font-size:12px">${p?.emoji || ''} ${esc(p?.name || '')}</div></div></div>`;
+  return `<div class="mini ${done ? 'done' : ''}">${posterImg(w.movie)}<div class="grow"><div class="t">${esc(w.movie.title)}</div><div class="muted" style="font-size:12px">${player(w.ownerId)?.emoji || ''} ${esc(w.owners.map((id) => player(id)?.name || '?').join(' & '))}</div></div>
+    ${done ? `<button class="btn ghost small undo" data-unwatch="${w.ownerId}" title="Not watched after all" aria-label="Not watched after all">↩</button>` : ''}</div>`;
 }
 
 function showWinner(w) {
@@ -569,14 +670,15 @@ function showWinner(w) {
   if (pr.stream?.length) where = `<div class="providers">${list(pr.stream)}</div>`;
   else if (pr.rent?.length || pr.buy?.length) where = `<div class="muted" style="margin-bottom:8px">Not streaming on a subscription in ${esc(pr.region)}. Rent or buy:</div><div class="providers">${list(dedupe([...(pr.rent || []), ...(pr.buy || [])]).slice(0, 6))}</div>`;
   else if (pr.known) where = `<div class="muted">No streaming options found for ${esc(pr.region)}.</div>`;
-  else where = '<div class="muted">Add a TMDB key in settings to see streaming services here.</div>';
+  else if (S.tmdbStatus === 'ok') where = '<div class="muted">No streaming info for this one.</div>';
+  else where = '<div class="muted">Add a TMDB key in the host menu to see streaming services here.</div>';
 
   const overlay = h(`
   <div class="winner-overlay">
     <div class="inner">
       <div class="poster-col pop">${posterImg(m)}</div>
       <div>
-        <div class="kicker">Now showing · ${p?.emoji || ''} ${esc(p?.name || '')}'s pick</div>
+        <div class="kicker">Now showing · ${p?.emoji || ''} ${esc(pickedBy(w, S.players))}</div>
         <h1>${esc(m.title)}</h1>
         <div class="meta">${metaLine(m)}</div>
         ${m.plot ? `<div class="plot">${esc(m.plot)}</div>` : ''}
@@ -589,12 +691,15 @@ function showWinner(w) {
           <button class="btn big" id="watched">✓ We watched it!</button>
           <button class="btn ghost" id="putBack">↩ Put it back</button>
         </div>
+        ${trailerButton(m)}
       </div>
     </div>
   </div>`);
   $('#app .screen').appendChild(overlay);
   $('#watched').onclick = () => act('markWatched');
   $('#putBack').onclick = () => act('putBack');
+  bindTrailer();
+  if (!S.finale.shown) act('spinShown', { spinId: S.finale.spinId }); // now phones may show it too
 }
 
 function dedupe(arr) {
@@ -648,7 +753,7 @@ function drawWheel(canvas, items, angle) {
     if (p) {
       ctx.font = `600 ${Math.round(size * 0.6)}px Inter, system-ui, sans-serif`;
       ctx.fillStyle = 'rgba(27,18,0,0.7)';
-      ctx.fillText(`${p.emoji} ${p.name}`, r - 34, size * 0.85);
+      ctx.fillText(`${p.emoji} ${items[i].owners.map((id) => player(id)?.name || '?').join(' & ')}`, r - 34, size * 0.85);
     }
     ctx.restore();
   }
@@ -734,7 +839,7 @@ function ordersStage(f) {
   if (!f.orders.length) {
     return `<div class="center"><div style="font-size:100px">🔀</div>
       <div class="screen-sub">Shuffle up three random watch orders and vote with your cheers.</div>
-      <div style="margin-top:3vh"><button class="btn big" id="gen">Shuffle 3 watch orders</button></div></div>`;
+      <div style="margin-top:3vh"><button class="btn big" id="gen" data-primary>Shuffle 3 watch orders</button></div></div>`;
   }
   const cols = f.orders.map((o, i) => {
     const chosen = f.chosenOrder && f.chosenOrder.join() === o.join();
@@ -749,7 +854,7 @@ function ordersStage(f) {
   return `<div class="orders">${cols}</div>
     <div class="row" style="margin-top:3vh">
       <button class="btn ghost" id="gen">↻ Reshuffle</button>
-      ${f.chosenOrder ? `<button class="btn big" id="playNext" ${next ? '' : 'disabled'}>Play next: ${esc(winnerOf(next)?.movie.title || '')} ▶</button>` : '<span class="muted">Click an order to lock it in</span>'}
+      ${f.chosenOrder ? `<button class="btn big" id="playNext" data-primary ${next ? '' : 'disabled'}>Play next: ${esc(winnerOf(next)?.movie.title || '')} ▶</button>` : '<span class="muted">Click an order to lock it in</span>'}
     </div>`;
 }
 
@@ -779,17 +884,20 @@ function renderMenu() {
         <button class="btn ghost small" data-remove="${p.id}">✕</button></div>`).join('') || '<div class="muted">Nobody yet.</div>'}
     </div>
     <div class="group"><h4>Rules (change any time)</h4>
+      <div class="setting" style="padding:6px 0"><span>Movies per person</span>${S.moviesLocked ? `<span class="muted">${S.settings.moviesPerPerson} (locked: picks are in)</span>` : seg('moviesPerPerson', S.settings.moviesPerPerson, [1, 2, 3, 4, 5])}</div>
       <div class="setting" style="padding:6px 0"><span>Vetoes per person</span>${seg('vetoesPerPerson', S.settings.vetoesPerPerson, [0, 1, 2, 3])}</div>
       <div class="setting" style="padding:6px 0"><span>Anonymous vetoes</span>${toggle('anonymousVetoes', S.settings.anonymousVetoes)}</div>
       <div class="setting" style="padding:6px 0"><span>Vote for your own movies</span>${toggle('allowSelfVote', S.settings.allowSelfVote)}</div>
       <div class="setting" style="padding:6px 0"><span>Reveal winners</span><div class="seg">${[['each', 'After each vote'], ['end', 'At the end']].map(([v, l]) => `<button data-reveal="${v}" class="${S.settings.revealMode === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-      <div class="setting" style="padding:6px 0"><span>TMDB key / region</span><button class="btn ghost small" data-goto="setup">Open setup</button></div>
     </div>
+    <div class="group"><h4>Movie data: TMDB key and streaming region</h4>${tmdbInputs(S.settings)}</div>
     <div class="group"><h4>Jump to</h4><div class="row wrap">
       ${phases.map(([ph, label]) => `<button class="btn ghost small" data-goto="${ph}">${label}</button>`).join('')}
     </div></div>
     <div class="group"><h4>Saved games</h4><div id="menuSaved" class="muted">Loading…</div></div>
-    <div class="group"><h4>Danger zone</h4><button class="btn danger small" id="reset">Start a brand-new game</button></div>`;
+    <div class="group"><h4>New game</h4><div class="row wrap">
+      <button class="btn small" id="menuAgain" ${S.players.length ? '' : 'disabled'}>Same people, new movies</button>
+      <button class="btn danger small" id="reset">Start from scratch</button></div></div>`;
   bindSettings(body);
   $$('[data-up]', body).forEach((b) => { b.onclick = () => act('movePlayer', { playerId: b.dataset.up, dir: -1 }); });
   $$('[data-down]', body).forEach((b) => { b.onclick = () => act('movePlayer', { playerId: b.dataset.down, dir: 1 }); });
@@ -806,6 +914,7 @@ function renderMenu() {
       $('#menu').close();
     };
   });
+  $('#menuAgain').onclick = () => { playAgain(); $('#menu').close(); };
   $('#reset').onclick = () => { if (confirm('Start a brand-new game? This clears all players and picks.')) { act('newGame'); $('#menu').close(); } };
   getJoinInfo().then((i) => { if ($('#menuJoin')) $('#menuJoin').textContent = i.url; });
   fillSavedGames($('#menuSaved'));
@@ -823,18 +932,28 @@ function toggleFullscreen() {
 $('#fsBtn').onclick = toggleFullscreen;
 document.addEventListener('fullscreenchange', () => document.body.classList.toggle('fullscreen', Boolean(document.fullscreenElement)));
 
+// Presentation clickers send PageDown/PageUp. On every screen, "forward" presses the
+// main button. "We watched it!" isn't one, so a stray click can't tick off a movie.
+const FORWARD = ['ArrowRight', ' ', 'PageDown', 'Enter'];
+const BACK = ['ArrowLeft', 'PageUp', 'Backspace'];
+
 document.addEventListener('keydown', (e) => {
-  if (!S || $('#menu').open || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  if (!S || e.repeat || $('#menu').open || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
   if (e.key === 'f' || e.key === 'F') return toggleFullscreen();
-  if (S.phase === 'showcase') {
-    // Presentation clickers send PageDown/PageUp.
-    if (['ArrowRight', ' ', 'PageDown', 'Enter'].includes(e.key)) { e.preventDefault(); act('showcaseNav', { dir: 1 }); }
-    if (['ArrowLeft', 'PageUp', 'Backspace'].includes(e.key)) { e.preventDefault(); act('showcaseNav', { dir: -1 }); }
+  if (e.key === 't' || e.key === 'T') return toggleTrailer();
+  if (e.key === 'Escape') return closeTrailer();
+  const forward = FORWARD.includes(e.key);
+  if (S.phase === 'setup' || (!forward && !BACK.includes(e.key))) return;
+  // Let Space/Enter work normally on a button someone tabbed to.
+  if (S.phase !== 'showcase' && [' ', 'Enter'].includes(e.key) && e.target.closest('#app button, #app a')) return;
+  e.preventDefault();
+  sfx.unlock();
+  if (S.phase === 'showcase' && !(forward && $('#startVoting'))) return act('showcaseNav', { dir: forward ? 1 : -1 });
+  if (S.phase === 'finale') {
+    if (!forward || S.finale.current || anim.busy) return;
+    if (S.settings.finaleMode === 'cards' && S.finale.remaining.length) return act('spin');
   }
-  if (S.phase === 'finale' && e.key === ' ' && !S.finale.current && !anim.busy && ['wheel', 'slots', 'cards'].includes(S.settings.finaleMode)) {
-    e.preventDefault();
-    sfx.unlock();
-    act('spin');
-  }
+  $(forward ? '[data-primary]:not([disabled])' : '[data-back]')?.click();
 });
 document.addEventListener('pointerdown', () => sfx.unlock(), { once: true });

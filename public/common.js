@@ -42,8 +42,60 @@ function runtime(min) {
 }
 
 function posterImg(movie, cls = 'poster') {
-  if (movie?.poster) return `<img class="${cls}" src="${esc(movie.poster)}" alt="${esc(movie.title)} poster" loading="lazy" referrerpolicy="no-referrer">`;
+  if (movie?.poster) return `<img class="${cls}" src="${esc(movie.poster)}" alt="${esc(movie.title)} poster" data-title="${esc(movie.title)}" loading="lazy" referrerpolicy="no-referrer">`;
   return `<div class="poster-fallback">${esc(movie?.title || '?')}</div>`;
+}
+
+// A poster that won't load (a dead link, say) becomes a card with the title.
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (img.tagName !== 'IMG' || !img.dataset.title) return;
+  const card = h(posterImg({ title: img.dataset.title }));
+  card.style.cssText = img.style.cssText;
+  img.replaceWith(card);
+}, true);
+
+// "Ana's pick", or "Ana & Ben's pick" when the same movie won for both.
+function pickedBy(w, players) {
+  return `${w.owners.map((id) => players.find((p) => p.id === id)?.name || '?').join(' & ')}'s pick`;
+}
+
+// Watched movies first, then the rest, in the chosen watch order if there is one.
+function lineupOrder(S) {
+  const f = S.finale;
+  if (!f) return S.winners.map((w) => w.ownerId);
+  const next = f.chosenOrder ? [...f.remaining].sort((a, b) => f.chosenOrder.indexOf(a) - f.chosenOrder.indexOf(b)) : f.remaining;
+  return [...f.watched, ...next];
+}
+
+function lineupText(S) {
+  const lines = lineupOrder(S).map((id) => S.winners.find((w) => w.ownerId === id)).filter(Boolean).map((w, i) => {
+    const m = w.movie;
+    const on = m.providers?.stream?.[0]?.name;
+    return `${i + 1}. ${m.title}${m.year ? ` (${m.year})` : ''}, ${pickedBy(w, S.players)}${on ? `, on ${on}` : ''}${S.finale?.watched.includes(w.ownerId) ? ' ✓ watched' : ''}`;
+  });
+  return `🍿 Our movie lineup\n${lines.join('\n')}`;
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* only allowed on https and localhost */ }
+  const box = h('<textarea readonly style="position:fixed;top:0;opacity:0"></textarea>');
+  box.value = text;
+  document.body.appendChild(box);
+  box.select();
+  box.setSelectionRange(0, text.length);
+  const ok = document.execCommand('copy');
+  box.remove();
+  return ok;
+}
+
+// The phone's own share menu if it has one, otherwise the clipboard.
+async function shareText(text, { menu = true } = {}) {
+  if (menu && navigator.share) {
+    try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  if (await copyText(text)) toast('Lineup copied! Paste it anywhere.');
+  else toast("Couldn't copy the lineup.", true);
 }
 
 function metaLine(m) {
