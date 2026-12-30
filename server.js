@@ -12,6 +12,7 @@ const { Server } = require('socket.io');
 const { Game, GameError, newState } = require('./lib/game');
 const { createMovieService } = require('./lib/movies');
 const { createSaves, looksLikeGame, forExport } = require('./lib/saves');
+const { waitForDns } = require('./lib/reachable');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -100,8 +101,8 @@ function lanAddresses() {
   return out.sort((a, b) => score(a) - score(b));
 }
 
-let tunnelUrl = null; // set once the Cloudflare tunnel is up
-let tunnelStatus = USE_TUNNEL ? 'starting' : 'off';
+let tunnelUrl = null; // set once the Cloudflare tunnel is up and phones can find it
+let tunnelStatus = USE_TUNNEL ? 'starting' : 'off'; // then 'slow' (maybe), 'up' or 'failed'
 
 function joinUrl() {
   const pub = tunnelUrl || process.env.PUBLIC_URL;
@@ -197,7 +198,8 @@ const io = new Server(server, { cors: { origin: false } });
 function viewFor(socket) {
   const v = game.view({ host: socket.data.isHost, playerId: socket.data.playerId });
   if (socket.data.isHost) {
-    v.joinUrl = joinUrl(); // lets the TV redraw the QR when the tunnel comes up
+    v.joinUrl = joinUrl(); // these two let the TV redraw the QR when the tunnel comes up or fails
+    v.tunnel = tunnelStatus;
     v.tmdbStatus = movies.status();
   }
   return v;
@@ -368,7 +370,20 @@ async function startTunnel() {
       await cf.install(cf.bin);
     }
     const t = cf.Tunnel.quick(`http://localhost:${PORT}`);
-    t.once('url', (url) => {
+    t.once('url', async (url) => {
+      console.log('   Got a public link. Waiting until phones can find it…');
+      // Don't hold up the game: after a while, offer the same-Wi-Fi code instead.
+      const slow = setTimeout(() => {
+        if (tunnelStatus !== 'starting') return;
+        tunnelStatus = 'slow';
+        console.log('   Cloudflare is taking a while. Phones on the same Wi-Fi can join now; the QR code switches when the link is ready.');
+        broadcast();
+      }, 30000);
+      const stopped = () => tunnelStatus === 'failed';
+      const found = await waitForDns(new URL(url).hostname, { stopped });
+      clearTimeout(slow);
+      if (stopped()) return;
+      if (!found) console.log("   ⚠️  Couldn't confirm the link is ready. If a phone can't open it, wait a minute and scan again.");
       tunnelUrl = url;
       tunnelStatus = 'up';
       console.log('\n🌐  Tunnel is up! Phones can join from any network.\n');
@@ -377,7 +392,7 @@ async function startTunnel() {
       broadcast();
     });
     t.on('exit', (code) => {
-      if (tunnelStatus === 'up' || tunnelStatus === 'starting') {
+      if (tunnelStatus !== 'failed') {
         console.log(`   ⚠️  Tunnel stopped (code ${code}). Falling back to the local network address. Restart to try again.`);
       }
       tunnelUrl = null;
