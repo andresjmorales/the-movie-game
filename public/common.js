@@ -55,9 +55,26 @@ document.addEventListener('error', (e) => {
   img.replaceWith(card);
 }, true);
 
+// Movies and ballots belong to a "unit": one person, or a group that shares them.
+function unitOf(S, id) {
+  return S.players.find((p) => p.id === id) || S.groups.find((g) => g.id === id);
+}
+
+// ["Ann"] -> "Ann", then "Ann & Ben", then "Ann, Ben & Cat"
+function joinNames(names) {
+  return [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' & ');
+}
+
+// One avatar, or a group's avatars overlapping. `style` applies to each circle.
+function avatars(S, unit, { cls = '', style = '' } = {}) {
+  const people = unit.members ? unit.members.map((id) => unitOf(S, id)) : [unit];
+  const circles = people.map((p) => `<span class="avatar ${cls}" style="background:${p.color};${style}">${p.emoji}</span>`).join('');
+  return people.length > 1 ? `<span class="avatars">${circles}</span>` : circles;
+}
+
 // "Ana's pick", or "Ana & Ben's pick" when the same movie won for both.
-function pickedBy(w, players) {
-  return `${w.owners.map((id) => players.find((p) => p.id === id)?.name || '?').join(' & ')}'s pick`;
+function pickedBy(w, S) {
+  return `${w.owners.map((id) => unitOf(S, id)?.name || '?').join(' & ')}'s pick`;
 }
 
 // Watched movies first, then the rest, in the chosen watch order if there is one.
@@ -72,7 +89,7 @@ function lineupText(S) {
   const lines = lineupOrder(S).map((id) => S.winners.find((w) => w.ownerId === id)).filter(Boolean).map((w, i) => {
     const m = w.movie;
     const on = m.providers?.stream?.[0]?.name;
-    return `${i + 1}. ${m.title}${m.year ? ` (${m.year})` : ''}, ${pickedBy(w, S.players)}${on ? `, on ${on}` : ''}${S.finale?.watched.includes(w.ownerId) ? ' ✓ watched' : ''}`;
+    return `${i + 1}. ${m.title}${m.year ? ` (${m.year})` : ''}, ${pickedBy(w, S)}${on ? `, on ${on}` : ''}${S.finale?.watched.includes(w.ownerId) ? ' ✓ watched' : ''}`;
   });
   return `🍿 Our movie lineup\n${lines.join('\n')}`;
 }

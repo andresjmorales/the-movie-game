@@ -82,6 +82,8 @@ h1, h2, h3, .display { font-family: var(--display); font-weight: 400; letter-spa
   box-shadow: inset 0 0 0 3px rgba(255,255,255,0.15);
   flex: none;
 }
+.avatars { display: inline-flex; flex: none; }
+.avatars .avatar + .avatar { margin-left: -0.45em; }
 
 .poster {
   aspect-ratio: 2 / 3;

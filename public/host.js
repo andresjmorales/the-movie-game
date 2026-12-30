@@ -1,4 +1,4 @@
-/* global io, $, $$, esc, h, toast, emit, runtime, posterImg, metaLine, confetti, sfx, pickedBy, lineupText, shareText */
+/* global io, $, $$, esc, h, toast, emit, runtime, posterImg, metaLine, confetti, sfx, unitOf, joinNames, avatars, pickedBy, lineupText, shareText */
 // The big-screen host view.
 
 const HOST_KEY = new URLSearchParams(location.search).get('key');
@@ -11,7 +11,8 @@ let joinInfo = null;
 const anim = { lastSpinId: null, busy: false, cardIndex: null, wheelAngle: 0, revealShown: null, slide: null };
 
 const act = (type, extra = {}) => emit(socket, 'host:action', { type, ...extra });
-const player = (id) => S.players.find((p) => p.id === id);
+const unit = (id) => unitOf(S, id);
+const plural = (u) => u.members?.length > 1;
 const winnerOf = (ownerId) => S.winners.find((w) => w.ownerId === ownerId);
 
 socket.on('connect', async () => {
@@ -118,7 +119,78 @@ function settingsHtml(st, { locked = false } = {}) {
         <p>Works without this. Paste a free <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">TMDB API key</a> for runtimes, genres, ratings, extra poster choices and where-to-stream info.</p></div>
       ${tmdbInputs(st)}
     </div>
+    <div class="card setting col">
+      <div><h3>Groups (optional)</h3><p>Put people together so they can share movies, a vote, or both. Add names here and they'll find them when they scan in, or do it later from the lobby.</p></div>
+      ${groupsHtml()}
+    </div>
   </div>`;
+}
+
+// ---------------------------------------------------------------- groups
+
+let groupPick = new Set(); // people tapped to be put in a group
+let refocusName = false;
+
+function groupsHtml() {
+  const groups = S.groups.filter((g) => g.members.length > 1);
+  const loose = S.players.filter((p) => !groups.some((g) => g.id === p.groupId));
+  groupPick = new Set([...groupPick].filter((id) => loose.some((p) => p.id === id)));
+  const { groupPicks, groupVotes } = S.settings;
+  const votesLocked = ['voting', 'results', 'finale'].includes(S.phase);
+  const row = (name, label, hint, value, locked) => `<div class="setting"><div><b>${label}</b><p>${hint}</p></div>${locked ? `<span class="muted">${value ? 'On' : 'Off'}</span>` : toggle(name, value)}</div>`;
+  return `<div class="groups">
+    ${S.groupsLocked ? '<div class="muted">To change who is in a group, jump back to the lobby.</div>' : `
+    <form class="row" data-add-player><input type="text" maxlength="20" placeholder="Add a name" autocomplete="off" aria-label="Add a name"><button class="btn small" type="submit">Add</button></form>`}
+    ${groups.map((g) => `<div class="group-row">${avatars(S, g, { style: 'width:32px;height:32px;font-size:18px' })}<b class="grow">${esc(g.name)}</b>
+      ${S.groupsLocked ? '' : `<button class="btn ghost small" data-ungroup="${g.id}">Split up</button>`}</div>`).join('')}
+    ${loose.length && !S.groupsLocked ? `<div class="row wrap">${loose.map((p) => `<span class="pick ${groupPick.has(p.id) ? 'on' : ''}">
+      <button data-pick="${p.id}" aria-pressed="${groupPick.has(p.id)}">${p.emoji} ${esc(p.name)}</button>${S.phase === 'setup' ? `<button data-remove="${p.id}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}</span>`).join('')}</div>
+    ${loose.length > 1 ? `<div class="row"><button class="btn small" data-make-group ${groupPick.size > 1 ? '' : 'disabled'}>👥 Make a group</button><span class="muted" style="font-size:13px">${groupPick.size > 1 ? '' : 'Tap two or more names first'}</span></div>` : ''}` : ''}
+    ${row('groupPicks', 'Pick movies together', `Each group pitches one shared set of ${S.settings.moviesPerPerson}. Off: everyone picks their own.`, groupPicks, S.groupsLocked)}
+    ${row('groupVotes', 'Vote together', 'Each group sends in one ballot, which counts as one vote. Off: everyone votes on their own.', groupVotes, votesLocked)}
+  </div>`;
+}
+
+function bindGroups(root) {
+  const redraw = () => { lastSig = ''; render(); };
+  const form = $('[data-add-player]', root);
+  if (form) {
+    const input = $('input', form);
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const name = input.value.trim();
+      if (!name) return;
+      const r = await act('addPlayer', { name });
+      if (!r.ok) return;
+      input.value = '';
+      refocusName = true; // ready for the next name once the new one shows up
+      input.blur();
+    };
+    if (refocusName && (root !== app || !$('#menu').open)) { refocusName = false; input.focus(); }
+  }
+  $$('[data-pick]', root).forEach((b) => {
+    b.onclick = () => {
+      const id = b.dataset.pick;
+      if (!groupPick.delete(id)) groupPick.add(id);
+      redraw();
+    };
+  });
+  $$('[data-make-group]', root).forEach((b) => {
+    b.onclick = async () => {
+      const playerIds = [...groupPick];
+      if ((await act('makeGroup', { playerIds })).ok) groupPick.clear();
+    };
+  });
+  $$('[data-ungroup]', root).forEach((b) => {
+    b.onclick = () => {
+      const g = unit(b.dataset.ungroup);
+      if (S.settings.groupPicks && g.submitted && !confirm(`Split up ${g.name}? The picks they locked in together will be cleared.`)) return;
+      act('breakGroup', { groupId: g.id });
+    };
+  });
+  $$('[data-remove]', root).forEach((b) => {
+    b.onclick = () => { if (confirm(`Remove ${unit(b.dataset.remove)?.name}?`)) act('removePlayer', { playerId: b.dataset.remove }); };
+  });
 }
 
 function bindSettings(root) {
@@ -204,6 +276,7 @@ function renderSetup() {
     <div class="footer-actions"><button class="btn big" id="open">Open the lobby →</button></div>
   </section>`;
   bindSettings(app);
+  bindGroups(app);
   const recent = $('#recent');
   recent.classList.add('hidden');
   fillSavedGames(recent, { hideIfOnlyCurrent: true }).then(() => {
@@ -223,8 +296,9 @@ async function getJoinInfo() {
 }
 
 function renderLobby() {
-  const ready = S.players.filter((p) => p.submitted).length;
-  const total = S.players.length;
+  const entrants = S.entrants.map(unit);
+  const ready = entrants.filter((u) => u.submitted).length;
+  const total = entrants.length;
   const n = S.settings.moviesPerPerson;
   app.innerHTML = `
   <section class="screen">
@@ -238,17 +312,18 @@ function renderLobby() {
       </div>
       <div>
         <h1 class="screen-title">Join the game!</h1>
-        <div class="screen-sub">Scan the code, type your name, and pick <b class="gold">${n} movie${n > 1 ? 's' : ''}</b> you'd love to watch this trip.</div>
-        ${total ? `<div class="players-grid">${S.players.map((p) => `
-          <div class="player-tile pop ${p.submitted ? 'ready' : ''}">
-            <div class="avatar" style="background:${p.color}">${p.emoji}</div>
-            <div><div class="name">${esc(p.name)}</div><div class="status">${p.submitted ? '✓ Picks locked in' : 'Picking movies…'}</div></div>
+        <div class="screen-sub">Scan the code, ${S.players.some((p) => !p.joined) ? 'find' : 'type'} your name, and pick <b class="gold">${n} movie${n > 1 ? 's' : ''}</b> you'd love to watch this trip.</div>
+        ${total ? `<div class="players-grid">${entrants.map((p) => `
+          <div class="player-tile pop ${p.submitted ? 'ready' : ''} ${p.joined ? '' : 'away'}">
+            ${avatars(S, p)}
+            <div><div class="name">${esc(p.name)}</div><div class="status">${p.submitted ? '✓ Picks locked in' : p.joined ? 'Picking movies…' : "Hasn't scanned in yet"}${votesWith(p)}</div></div>
           </div>`).join('')}</div>`
         : `<div class="empty-state"><span class="big">📱</span>Waiting for the first player…
             <div style="margin-top:24px"><button class="btn ghost small" id="openSaved">↩ Or pick up a recent game</button></div></div>`}
       </div>
     </div>
     <div class="footer-actions">
+      ${S.players.length > 1 ? '<button class="btn ghost" id="groups">👥 Groups</button>' : ''}
       <span class="muted">${total ? `${ready} of ${total} ready` : ''}</span>
       <button class="btn big ${ready && ready === total ? 'pulse' : ''}" id="go" data-primary ${ready ? '' : 'disabled'}>Showtime! Present the picks →</button>
     </div>
@@ -262,10 +337,18 @@ function renderLobby() {
       : `Scan with your phone camera · same Wi-Fi as this laptop${info.tunnel === 'starting' ? ' · starting the public link…' : ''}`;
   }).catch(() => { $('#qr').textContent = 'Could not make QR code'; });
   if ($('#openSaved')) $('#openSaved').onclick = () => { renderMenu(); $('#menu').showModal(); };
+  if ($('#groups')) $('#groups').onclick = () => { renderMenu(); $('#menu').showModal(); $('#menuGroups').scrollIntoView(); };
   $('#go').onclick = () => {
     if (ready < total && !confirm(`Only ${ready} of ${total} have locked in their picks. Start anyway? (The others can still vote.)`)) return;
     act('startShowcase');
   };
+}
+
+// For people who pick their own movies but vote with someone.
+function votesWith(p) {
+  const g = !p.members && S.settings.groupVotes && S.groups.find((x) => x.id === p.groupId);
+  const others = g ? g.members.filter((id) => id !== p.id).map((id) => unit(id).name) : [];
+  return others.length ? `<br>👥 Votes with ${esc(joinNames(others))}` : '';
 }
 
 // ---------------------------------------------------------------- showcase
@@ -276,7 +359,7 @@ function renderShowcase() {
   const enter = anim.slide === slide ? '' : 'slide-enter';
   anim.slide = slide;
   const cur = slides[slide];
-  const p = cur.playerId && player(cur.playerId);
+  const p = cur.playerId && unit(cur.playerId);
   let body = '';
 
   if (cur.type === 'intro') {
@@ -284,7 +367,7 @@ function renderShowcase() {
     <div class="slide intro ${enter}">
       <div class="bg" style="background:${p.color}"></div>
       <div class="content">
-        <div class="avatar pop" style="background:${p.color}">${p.emoji}</div>
+        <div class="pop">${avatars(S, p)}</div>
         <div class="count">Up next</div>
         <h1>${esc(p.name)}'s picks</h1>
         <div class="peek">${p.movies.map((m) => posterImg(m)).join('')}</div>
@@ -298,7 +381,7 @@ function renderShowcase() {
       <div class="content">
         <div class="poster-col">${posterImg(m)}</div>
         <div class="info">
-          <div class="row"><span class="presenter"><span class="avatar" style="background:${p.color}">${p.emoji}</span>${esc(p.name)}'s pick</span>
+          <div class="row"><span class="presenter">${avatars(S, p)}${esc(p.name)}'s pick</span>
             <span class="count">${cur.index + 1} / ${p.movies.length}</span></div>
           <h1>${esc(m.title)}</h1>
           <div class="meta">${metaLine(m)}</div>
@@ -318,7 +401,7 @@ function renderShowcase() {
       <div class="content">
         <div class="count">That's every pick!</div>
         <h1>Time to vote</h1>
-        <div class="screen-sub">Grab your phones. Each person's movies get their own round.</div>
+        <div class="screen-sub">Grab your phones. ${S.entrants.map(unit).some(plural) ? 'Each person or group' : 'Each person'}'s movies get their own round.</div>
         <div><button class="btn big pulse" id="startVoting" data-primary>Start voting →</button></div>
       </div>
     </div>`;
@@ -352,7 +435,7 @@ let trailer = null; // { el, on }: the open player and the screen it belongs to
 function spotlight() {
   if (S.phase === 'showcase') {
     const cur = S.showcase.slides[S.showcase.slide];
-    return cur.type === 'movie' ? player(cur.playerId).movies[cur.index] : null;
+    return cur.type === 'movie' ? unit(cur.playerId).movies[cur.index] : null;
   }
   return S.phase === 'finale' && !anim.busy ? winnerOf(S.finale.current)?.movie : null;
 }
@@ -398,13 +481,13 @@ socket.on('trailer', () => { if (S) toggleTrailer(); });
 
 function renderVoting() {
   const v = S.voting;
-  const owner = player(v.ownerId);
+  const owner = unit(v.ownerId);
   const result = S.results[owner.id];
   const revealed = v.revealed && result;
   const atEnd = S.settings.revealMode === 'end';
   const allIn = v.eligible.every((id) => v.voted.includes(id));
   const isLast = v.round + 1 >= v.totalRounds;
-  const nextName = esc(player(v.owners[v.round + 1])?.name || '');
+  const nextName = esc(unit(v.owners[v.round + 1])?.name || '');
 
   let lower;
   let footer;
@@ -414,13 +497,13 @@ function renderVoting() {
       <button class="btn big" id="next" data-primary>${isLast ? 'See the final lineup →' : `Next: ${nextName}'s movies →`}</button>`;
   } else {
     lower = `<div class="voters">${v.eligible.map((id) => {
-      const p = player(id);
-      return p ? `<span class="chip ${v.voted.includes(id) ? 'ok' : ''}"><span class="dot" style="background:${p.color}"></span>${esc(p.name)}</span>` : '';
+      const p = unit(id);
+      return p ? `<span class="chip ${v.voted.includes(id) ? 'ok' : ''}"><span class="dot" style="background:${p.color}"></span>${esc(voterName(p, owner))}</span>` : '';
     }).join('')}</div>
-    ${!S.settings.allowSelfVote ? `<div class="center muted" style="margin-top:12px">${esc(owner.name)} sits this round out.</div>` : ''}
+    ${!S.settings.allowSelfVote ? `<div class="center muted" style="margin-top:12px">${esc(owner.name)} ${plural(owner) ? 'sit' : 'sits'} this round out.</div>` : ''}
     ${atEnd ? '<div class="center gold" style="margin-top:12px">🤫 Winners stay secret until the big reveal at the end</div>' : ''}`;
     anim.revealShown = null; // a reopened round gets its confetti again
-    footer = `${v.round > 0 ? `<button class="btn ghost" id="reopen">↩ Back to ${esc(player(v.owners[v.round - 1])?.name || '')}'s round</button>` : ''}
+    footer = `${v.round > 0 ? `<button class="btn ghost" id="reopen">↩ Back to ${esc(unit(v.owners[v.round - 1])?.name || '')}'s round</button>` : ''}
       <span class="muted">${v.voted.length} of ${v.eligible.length} voted · rank them on your phone</span>
       ${atEnd
     ? `<button class="btn big ${allIn ? 'pulse' : ''}" id="lock" data-primary>${isLast ? 'Lock in votes · on to the big reveal →' : `Lock in votes · next: ${nextName} →`}</button>`
@@ -443,13 +526,20 @@ function renderVoting() {
   if (revealed) celebrate(`${S.id}:vote:${v.round}`);
 }
 
+// A group that votes together, minus anyone sitting this round out.
+function voterName(voter, owner) {
+  if (!voter.members || S.settings.allowSelfVote) return voter.name;
+  const own = owner.members || [owner.id];
+  return joinNames(voter.members.filter((id) => !own.includes(id)).map((id) => unit(id).name));
+}
+
 function bindReopen() {
   if ($('#reopen')) $('#reopen').onclick = () => act('reopenRound');
 }
 
 function revealHead(owner, kicker) {
   return `<div class="vote-head">
-      <div class="avatar" style="background:${owner.color}">${owner.emoji}</div>
+      ${avatars(S, owner)}
       <div class="grow">
         <div class="muted" style="font-weight:700">${kicker}</div>
         <h1 class="screen-title">${esc(owner.name)}'s movies</h1>
@@ -466,7 +556,7 @@ function revealCards(owner, result) {
       const veto = result.vetoed.find((x) => x.movieKey === m.key);
       if (veto && !veto.overruled) {
         cls = 'vetoed';
-        const who = veto.by.length ? veto.by.map((id) => player(id)?.name || '?').join(' & ') : (veto.count > 1 ? `×${veto.count}` : 'anonymous');
+        const who = veto.by.length ? veto.by.map((id) => (unit(id) ? voterName(unit(id), owner) : '?')).join(' & ') : (veto.count > 1 ? `×${veto.count}` : 'anonymous');
         extra += `<div class="stamp" style="animation-delay:${0.3 + Math.random() * 0.5}s">VETOED<small>${esc(who)}</small></div>`;
       }
       if (m.key === result.winner) { cls = 'winner'; extra += '<div class="crown">👑</div>'; } else if (!cls) cls = 'out';
@@ -507,7 +597,7 @@ function celebrate(key) {
 
 function lineupItem(w, watched = false) {
   return `<div class="lineup-item pop ${watched ? 'watched' : ''}">${posterImg(w.movie)}<div class="t">${esc(w.movie.title)}</div>
-    <div class="by">${w.owners.map(player).filter(Boolean).map((p) => `<span class="avatar" style="background:${p.color};width:26px;height:26px;font-size:14px">${p.emoji}</span>${esc(p.name)}`).join(' & ')}</div></div>`;
+    <div class="by">${w.owners.map(unit).filter(Boolean).map((p) => `${avatars(S, p, { style: 'width:26px;height:26px;font-size:14px' })}${esc(p.name)}`).join(' & ')}</div></div>`;
 }
 
 function renderResults() {
@@ -521,8 +611,8 @@ function renderResults() {
     <section class="screen" style="justify-content:center;text-align:center">
       <div style="font-size:110px">🥁</div>
       <h1 class="screen-title">The big reveal</h1>
-      <div class="screen-sub">All the votes are in. Let's find out which movie each person gets!</div>
-      <div style="margin-top:5vh"><button class="btn big pulse" id="fwd" data-primary>Reveal ${esc(player(owners[0])?.name || '')}'s winner →</button></div>
+      <div class="screen-sub">All the votes are in. Let's find out which movie ${owners.map(unit).some(plural) ? 'everyone' : 'each person'} gets!</div>
+      <div style="margin-top:5vh"><button class="btn big pulse" id="fwd" data-primary>Reveal ${esc(unit(owners[0])?.name || '')}'s winner →</button></div>
       <div style="margin-top:2vh"><button class="btn ghost small" id="reopen">↩ Reopen the last vote</button></div>
     </section>`;
     bindReopen();
@@ -530,7 +620,7 @@ function renderResults() {
     return;
   }
   if (step < n) {
-    const owner = player(owners[step]);
+    const owner = unit(owners[step]);
     const result = S.results[owner.id];
     app.innerHTML = `
     <section class="screen">
@@ -539,7 +629,7 @@ function renderResults() {
       ${result ? revealDetails(owner, result) : ''}
       <div class="footer-actions">
         <button class="btn ghost" id="back" data-back>← Back</button>
-        <button class="btn big" id="fwd" data-primary>${step + 1 < n ? `Next: ${esc(player(owners[step + 1])?.name || '')}'s winner →` : 'See the final lineup →'}</button>
+        <button class="btn big" id="fwd" data-primary>${step + 1 < n ? `Next: ${esc(unit(owners[step + 1])?.name || '')}'s winner →` : 'See the final lineup →'}</button>
       </div>
     </section>`;
     $('#back').onclick = () => act('revealStep', { dir: -1 });
@@ -551,7 +641,7 @@ function renderResults() {
   app.innerHTML = `
   <section class="screen">
     <h1 class="screen-title center">The vacation lineup 🍿</h1>
-    <div class="screen-sub center">${S.winners.length} movie${S.winners.length === 1 ? '' : 's'}, ${S.winners.some((w) => w.owners.length > 1) ? 'and some of you had the same idea!' : 'one from each person.'}</div>
+    <div class="screen-sub center">${S.winners.length} movie${S.winners.length === 1 ? '' : 's'}, ${S.winners.some((w) => w.owners.length > 1) ? 'and some of you had the same idea!' : S.winners.some((w) => plural(unit(w.ownerId))) ? 'one from each person or group.' : 'one from each person.'}</div>
     <div class="lineup">${S.winners.map((w, i) => lineupItem(w).replace('pop', `pop" style="animation-delay:${i * 0.15}s`)).join('')}</div>
     <div class="footer-actions">
       ${atEnd ? '<button class="btn ghost" id="back" data-back>← Back</button>' : '<button class="btn ghost" id="reopen">↩ Reopen the last vote</button>'}
@@ -657,13 +747,13 @@ function playAgain() {
 
 function miniItem(w, done) {
   if (!w) return '';
-  return `<div class="mini ${done ? 'done' : ''}">${posterImg(w.movie)}<div class="grow"><div class="t">${esc(w.movie.title)}</div><div class="muted" style="font-size:12px">${player(w.ownerId)?.emoji || ''} ${esc(w.owners.map((id) => player(id)?.name || '?').join(' & '))}</div></div>
+  return `<div class="mini ${done ? 'done' : ''}">${posterImg(w.movie)}<div class="grow"><div class="t">${esc(w.movie.title)}</div><div class="muted" style="font-size:12px">${unit(w.ownerId)?.emoji || ''} ${esc(w.owners.map((id) => unit(id)?.name || '?').join(' & '))}</div></div>
     ${done ? `<button class="btn ghost small undo" data-unwatch="${w.ownerId}" title="Not watched after all" aria-label="Not watched after all">↩</button>` : ''}</div>`;
 }
 
 function showWinner(w) {
   const m = w.movie;
-  const p = player(w.ownerId);
+  const p = unit(w.ownerId);
   const pr = m.providers || {};
   const list = (arr) => arr.map((x) => `<span class="provider">${x.logo ? `<img src="${esc(x.logo)}" alt="">` : ''}${esc(x.name)}</span>`).join('');
   let where;
@@ -678,7 +768,7 @@ function showWinner(w) {
     <div class="inner">
       <div class="poster-col pop">${posterImg(m)}</div>
       <div>
-        <div class="kicker">Now showing · ${p?.emoji || ''} ${esc(pickedBy(w, S.players))}</div>
+        <div class="kicker">Now showing · ${p?.emoji || ''} ${esc(pickedBy(w, S))}</div>
         <h1>${esc(m.title)}</h1>
         <div class="meta">${metaLine(m)}</div>
         ${m.plot ? `<div class="plot">${esc(m.plot)}</div>` : ''}
@@ -749,11 +839,11 @@ function drawWheel(canvas, items, angle) {
     let text = label;
     while (ctx.measureText(text).width > maxW && text.length > 4) text = `${text.slice(0, -2).trimEnd()}…`;
     ctx.fillText(text, r - 34, 0);
-    const p = player(items[i].ownerId);
+    const p = unit(items[i].ownerId);
     if (p) {
       ctx.font = `600 ${Math.round(size * 0.6)}px Inter, system-ui, sans-serif`;
       ctx.fillStyle = 'rgba(27,18,0,0.7)';
-      ctx.fillText(`${p.emoji} ${items[i].owners.map((id) => player(id)?.name || '?').join(' & ')}`, r - 34, size * 0.85);
+      ctx.fillText(`${p.emoji} ${items[i].owners.map((id) => unit(id)?.name || '?').join(' & ')}`, r - 34, size * 0.85);
     }
     ctx.restore();
   }
@@ -874,15 +964,17 @@ function drumroll(done) {
 function renderMenu() {
   const body = $('#menuBody');
   const phases = [['lobby', 'Lobby / picking'], ['showcase', 'Showcase'], ['voting', 'Voting (restart)'], ['results', 'Lineup'], ['finale', 'Watch order']];
+  const picker = (p) => (S.settings.groupPicks && unit(p.groupId)) || p;
   body.innerHTML = `
     <div class="group"><h4>Join link</h4><div id="menuJoin" class="muted">${joinInfo ? esc(joinInfo.url) : '…'}</div></div>
     <div class="group"><h4>Players (in presenting order)</h4>
-      ${S.players.map((p, i) => `<div class="pl"><span class="avatar" style="background:${p.color};width:32px;height:32px;font-size:18px">${p.emoji}</span>
-        <span class="grow">${esc(p.name)} <span class="muted">${p.submitted ? '· ✓ picks in' : ''}${p.vetoesLeft != null && S.phase === 'voting' ? ` · ${p.vetoesLeft} veto left` : ''}</span></span>
-        <button class="btn ghost small" data-up="${p.id}" ${i === 0 ? 'disabled' : ''}>↑</button>
-        <button class="btn ghost small" data-down="${p.id}" ${i === S.players.length - 1 ? 'disabled' : ''}>↓</button>
+      ${S.players.map((p) => `<div class="pl"><span class="avatar" style="background:${p.color};width:32px;height:32px;font-size:18px">${p.emoji}</span>
+        <span class="grow">${esc(p.name)} <span class="muted">${picker(p).submitted ? '· ✓ picks in' : ''}${p.joined ? '' : " · hasn't scanned in yet"}${p.vetoesLeft != null && S.phase === 'voting' ? ` · ${p.vetoesLeft} veto left` : ''}</span></span>
+        <button class="btn ghost small" data-up="${p.id}" ${picker(p).id === S.entrants[0] ? 'disabled' : ''}>↑</button>
+        <button class="btn ghost small" data-down="${p.id}" ${picker(p).id === S.entrants.at(-1) ? 'disabled' : ''}>↓</button>
         <button class="btn ghost small" data-remove="${p.id}">✕</button></div>`).join('') || '<div class="muted">Nobody yet.</div>'}
     </div>
+    <div class="group" id="menuGroups"><h4>Groups</h4>${groupsHtml()}</div>
     <div class="group"><h4>Rules (change any time)</h4>
       <div class="setting" style="padding:6px 0"><span>Movies per person</span>${S.moviesLocked ? `<span class="muted">${S.settings.moviesPerPerson} (locked: picks are in)</span>` : seg('moviesPerPerson', S.settings.moviesPerPerson, [1, 2, 3, 4, 5])}</div>
       <div class="setting" style="padding:6px 0"><span>Vetoes per person</span>${seg('vetoesPerPerson', S.settings.vetoesPerPerson, [0, 1, 2, 3])}</div>
@@ -899,11 +991,9 @@ function renderMenu() {
       <button class="btn small" id="menuAgain" ${S.players.length ? '' : 'disabled'}>Same people, new movies</button>
       <button class="btn danger small" id="reset">Start from scratch</button></div></div>`;
   bindSettings(body);
+  bindGroups(body);
   $$('[data-up]', body).forEach((b) => { b.onclick = () => act('movePlayer', { playerId: b.dataset.up, dir: -1 }); });
   $$('[data-down]', body).forEach((b) => { b.onclick = () => act('movePlayer', { playerId: b.dataset.down, dir: 1 }); });
-  $$('[data-remove]', body).forEach((b) => {
-    b.onclick = () => { if (confirm(`Remove ${player(b.dataset.remove)?.name}?`)) act('removePlayer', { playerId: b.dataset.remove }); };
-  });
   $$('[data-goto]', body).forEach((b) => {
     b.onclick = async () => {
       const ph = b.dataset.goto;

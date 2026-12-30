@@ -68,7 +68,7 @@ async function checkMovieData() {
 }
 
 async function refreshPicks(needed = () => true) {
-  const all = () => Object.values(game.state.players).flatMap((p) => p.movies);
+  const all = () => game.allUnits().flatMap((u) => u.movies);
   const keys = [...new Set(all().filter(needed).map((m) => m.key))];
   const fetchNext = async () => {
     for (let key = keys.shift(); key; key = keys.shift()) {
@@ -222,6 +222,8 @@ function handler(socket, fn) {
   };
 }
 
+const isImageLink = (v) => typeof v === 'string' && /^https:\/\/[^\s"'<>]{8,600}$/.test(v);
+
 const HOST_ACTIONS = {
   settings: (g, p) => {
     const { tmdbKey, region } = g.state.settings;
@@ -251,6 +253,9 @@ const HOST_ACTIONS = {
   playNextInOrder: (g) => g.playNextInOrder(),
   setPhase: (g, p) => g.setPhase(p.phase),
   removePlayer: (g, p) => g.removePlayer(p.playerId),
+  addPlayer: (g, p) => { g.addPlayer(p.name); },
+  makeGroup: (g, p) => g.makeGroup(p.playerIds),
+  breakGroup: (g, p) => g.breakGroup(p.groupId),
   movePlayer: (g, p) => g.movePlayer(p.playerId, p.dir),
   newGame: (g, p) => g.newGame({ keepPlayers: Boolean(p.keepPlayers) }),
   revealStep: (g, p) => g.revealStep(p.dir),
@@ -283,7 +288,7 @@ io.on('connection', (socket) => {
     const online = existing && [...io.sockets.sockets.values()].some((s) => s !== socket && s.data.playerId === existing.id);
     if (existing && !online) {
       socket.data.playerId = existing.id;
-      return { player: existing };
+      return { player: game.claim(existing.id) };
     }
     const p = game.join(name);
     socket.data.playerId = p.id;
@@ -301,11 +306,21 @@ io.on('connection', (socket) => {
         throw new GameError(`Couldn't load details for one of your movies. Try again in a moment.`);
       }
       // Use the poster the player chose: one we offered, or their own image link.
-      const custom = typeof pick.poster === 'string' && /^https:\/\/[^\s"'<>]{8,600}$/.test(pick.poster);
-      const poster = m.posters.includes(pick.poster) || custom ? pick.poster : m.poster;
+      const poster = m.posters.includes(pick.poster) || isImageLink(pick.poster) ? pick.poster : m.poster;
       full.push({ ...m, poster, posters: undefined });
     }
     game.setMovies(id, full);
+  }));
+
+  // Someone in a group filled (or cleared) one of its shared spots.
+  socket.on('player:draftPick', handler(socket, ({ slot, pick }) => {
+    const text = (v, max) => (v == null ? null : String(v).slice(0, max));
+    game.setDraftPick(socket.data.playerId, slot, pick && {
+      key: text(pick.key, 60),
+      title: text(pick.title, 200),
+      year: text(pick.year, 10),
+      poster: isImageLink(pick.poster) ? pick.poster : null,
+    });
   }));
 
   socket.on('player:unsubmit', handler(socket, () => game.unsubmit(socket.data.playerId)));
@@ -319,12 +334,12 @@ io.on('connection', (socket) => {
   // The presenter's phone starts or stops the trailer on the TV.
   socket.on('player:trailer', handler(socket, () => {
     const slide = game.state.phase === 'showcase' && game.showcaseSlides()[game.state.showcase.slide];
-    if (!slide || slide.type !== 'movie' || slide.playerId !== socket.data.playerId) throw new GameError('Not your turn to present.');
+    if (!slide || slide.type !== 'movie' || slide.playerId !== game.pickUnit(socket.data.playerId)?.id) throw new GameError('Not your turn to present.');
     for (const s of io.sockets.sockets.values()) if (s.data.isHost) s.emit('trailer');
   }));
 
   socket.on('player:leave', handler(socket, () => {
-    if (socket.data.playerId && ['lobby', 'submit'].includes(game.state.phase)) game.removePlayer(socket.data.playerId);
+    game.leave(socket.data.playerId);
     socket.data.playerId = null;
   }));
 

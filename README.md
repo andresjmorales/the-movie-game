@@ -2,7 +2,7 @@
 
 A party game for picking what to watch on a family trip. One laptop is the host and goes on the TV. Everyone else plays on their phone.
 
-1. **Join:** the TV shows a QR code. Everyone scans it and types their name.
+1. **Join:** the TV shows a QR code. Everyone scans it and types their name (or taps it, if the host already added it).
 2. **Pick:** each person searches for their movies on their phone (3 by default), picks the right year and can choose a different poster.
 3. **Showcase:** the TV turns into a slideshow: plot, cast, rating and a big poster for each pick. Each person pitches their own movies and can click through their slides and play the trailer from their phone.
 4. **Vote:** one round per person. Everyone drags that person's movies into order on their phone, from most to least wanted. Votes are counted as ranked choice (instant runoff). Each person also gets a few **vetoes** for the whole game: a vetoed movie can't win, whatever the votes say.
@@ -49,7 +49,7 @@ If phones can't connect that way:
 
 ## Settings
 
-Everything is set on the host's first screen. The **⚙︎ Host menu** can change most settings mid-game.
+Everything is set on the host's first screen, including [groups](#groups). The **⚙︎ Host menu** can change most settings mid-game.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -57,9 +57,27 @@ Everything is set on the host's first screen. The **⚙︎ Host menu** can chang
 | Vetoes per person | 1 | 0–3, for the **whole game**. Changing your vote in a round gives back the vetoes you used in it. |
 | Anonymous vetoes | on | Hides who vetoed what, and how many vetoes others have left (on the TV too). |
 | Vote for your own movies | off | When off, you sit out the round for your own movies. |
+| Pick movies together | on | For [groups](#groups): one shared set of movies per group. |
+| Vote together | on | For [groups](#groups): one shared ballot per group. |
 | Reveal winners | After each vote | **After each vote:** the winner is shown right after each person's round. **All at the end:** votes stay secret, then a "big reveal" walks through everyone's winner one by one. |
 | Watch-order reveal | Wheel | Wheel, Slot reel, Mystery cards or Shuffle orders. You can also switch on the last screen. |
 | TMDB key + region | — | Optional, see below. |
+
+### Groups
+
+Couples, siblings or anyone sharing a phone can play as a group of two or more. On the setup screen, under **Groups**, add everyone's names, tap the ones who belong together and press **Make a group**. When they scan the QR code, they pick their name from a list that shows who they're grouped with. You can also do this once people have joined, with the **👥 Groups** button in the lobby.
+
+Two switches decide what groups share, and you can use either one without the other:
+
+| | Vote together: on | Vote together: off |
+|---|---|---|
+| **Pick movies together: on** | A group plays as one. | A group pitches one set of movies, and everyone votes for themselves. |
+| **Pick movies together: off** | Everyone pitches their own movies, and a group sends in one ballot. | Groups change nothing. |
+
+- **Phones:** one phone per group is enough for anything shared, and more work too. Everyone in the group sees the same picks as they're added, and either phone can lock them in, vote or change the vote. Anyone voting for themselves needs their own phone.
+- **A shared ballot counts as one vote**, with one person's vetoes.
+- **Your own movies:** a group sits out the round for the movies it picked together. If you vote together but picked separately, your partner casts the group's vote in your round.
+- **Changing groups** is only possible before the showcase. From later on, use **⚙︎ Host menu → Jump to → Lobby**. Changing who votes together starts the voting over.
 
 ### Better movie data (optional, free)
 
