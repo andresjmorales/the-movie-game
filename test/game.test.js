@@ -400,3 +400,165 @@ test('older saves mid-vote and mid-finale still load', () => {
   oldFinale.finale.remaining = [fin.a.id, fin.b.id, fin.c.id]; // before shared wins were merged
   assert.deepEqual(new Game(oldFinale).state.finale.remaining, [fin.a.id, fin.b.id]);
 });
+
+// Ann & Ben and Cat & Dan are groups; Eve is on her own.
+function groupGame(settings = {}) {
+  const g = new Game();
+  g.updateSettings({ moviesPerPerson: 2, ...settings });
+  g.openLobby();
+  const [a, b, c, d, e] = ['Ann', 'Ben', 'Cat', 'Dan', 'Eve'].map((n) => g.join(n));
+  g.makeGroup([a.id, b.id]);
+  g.makeGroup([c.id, d.id]);
+  const [ab, cd] = g.state.groups;
+  const start = () => {
+    for (const u of g.entrants()) g.setMovies(g.membersOf(u)[0], [movie(`${u.id}1`), movie(`${u.id}2`)]);
+    g.startShowcase();
+    g.startVoting();
+  };
+  return { g, a, b, c, d, e, ab, cd, start };
+}
+const keys = (g) => g.currentOwner().movies.map((m) => m.key);
+
+test('groups: picking together, voting individually', () => {
+  const { g, a, b, c, d, e, ab, cd, start } = groupGame({ groupVotes: false });
+  start();
+  assert.deepEqual(g.state.voting.owners, [ab.id, cd.id, e.id]);
+  assert.deepEqual(g.eligibleVoters().map((u) => u.id), [c.id, d.id, e.id]);
+  assert.throws(() => g.castBallot(b.id, keys(g), []), GameError); // also Ben's movies
+  for (const p of [c, d, e]) g.castBallot(p.id, keys(g), []);
+  g.reveal();
+  assert.equal(g.state.results[ab.id].voterCount, 3);
+  g.nextRound();
+  g.castBallot(a.id, keys(g), []);
+  g.castBallot(b.id, keys(g), []);
+  assert.equal(Object.keys(g.state.voting.ballots).length, 2);
+});
+
+test('groups: voting together, picking individually', () => {
+  const { g, a, b, c, d, e, ab, cd, start } = groupGame({ groupPicks: false });
+  start();
+  assert.equal(g.state.voting.owners.length, 5);
+  // Ann's round: Ann sits out, so Ben sends in the group's ballot.
+  assert.deepEqual(g.eligibleVoters().map((u) => u.id), [ab.id, cd.id, e.id]);
+  assert.throws(() => g.castBallot(a.id, keys(g), []), GameError);
+  g.castBallot(b.id, keys(g), []);
+  g.castBallot(c.id, keys(g), [keys(g)[0]]);
+  assert.equal(g.view({ playerId: d.id }).voting.myBallot.by, c.id);
+  assert.equal(g.view({ playerId: d.id }).players.find((p) => p.id === d.id).vetoesLeft, 0);
+  g.castBallot(d.id, keys(g), []); // Dan changes it: still one ballot, and the veto is back
+  assert.equal(Object.keys(g.state.voting.ballots).length, 2);
+  assert.equal(cd.vetoesLeft, 1);
+  assert.equal(g.view({ playerId: e.id }).voting.myBallot, null);
+});
+
+test('groups: both together, all the way to the finale', () => {
+  const { g, ab, cd, e, start } = groupGame();
+  start();
+  for (let i = 0; i < 3; i++) {
+    assert.equal(g.eligibleVoters().length, 2);
+    for (const u of g.eligibleVoters()) g.castBallot(g.membersOf(u)[1] || u.id, keys(g), []);
+    g.nextRound();
+  }
+  assert.deepEqual(g.view({}).winners.map((w) => w.ownerId), [ab.id, cd.id, e.id]);
+  assert.deepEqual(g.view({}).groups.map((x) => x.name), ['Ann & Ben', 'Cat & Dan']);
+  g.startFinale();
+  assert.equal(g.state.finale.remaining.length, 3);
+  // A saved game comes back the same.
+  assert.deepEqual(new Game(JSON.parse(JSON.stringify(g.state))).view({}).winners, g.view({}).winners);
+});
+
+test('groups: a shared draft only the group can see', () => {
+  const { g, a, b, c, ab } = groupGame();
+  g.setDraftPick(a.id, 0, movie('x'));
+  g.setDraftPick(b.id, 1, movie('y'));
+  assert.throws(() => g.setDraftPick(b.id, 1, movie('x')), /already picked/);
+  assert.throws(() => g.setDraftPick(b.id, 2, movie('z')), GameError);
+  const seen = (p) => g.view({ playerId: p.id }).groups.find((x) => x.id === ab.id);
+  assert.deepEqual(seen(a).draft.map((m) => m.key), ['x', 'y']);
+  assert.equal(seen(c).draft, null);
+  g.setMovies(b.id, [movie('x'), movie('y')]);
+  assert.equal(seen(a).submitted, true);
+  assert.equal(seen(a).movies.length, 2);
+  assert.equal(seen(c).movies.length, 0);
+  assert.throws(() => g.setDraftPick(a.id, 0, movie('z')), /locked in/);
+});
+
+test('groups: picks someone already locked in carry over, and unused ones stay private', () => {
+  const g = new Game();
+  g.updateSettings({ moviesPerPerson: 2 });
+  g.openLobby();
+  const [a, b, c] = ['Ann', 'Ben', 'Cat'].map((n) => g.join(n));
+  g.setMovies(a.id, [movie('a1'), movie('a2')]);
+  g.makeGroup([a.id, b.id]);
+  assert.deepEqual(g.state.groups[0].draft.map((m) => m.key), ['a1', 'a2']);
+  assert.equal(g.moviesLocked(), false);
+  assert.throws(() => g.makeGroup([b.id, c.id]), /already in a group/);
+  g.setMovies(b.id, [movie('b1'), movie('b2')]);
+  g.startShowcase();
+  assert.ok(!JSON.stringify(g.view({ playerId: c.id })).includes('"key":"a1"'));
+  assert.equal(g.showcaseSlides().length, 4); // intro, two movies, end
+  g.navShowcase(1, a.id); // either of them can present
+  g.navShowcase(1, b.id);
+  assert.throws(() => g.navShowcase(1, c.id), /Not your turn/);
+  assert.throws(() => g.breakGroup(g.state.groups[0].id), /lobby/);
+  assert.throws(() => g.updateSettings({ groupPicks: false }), /lobby/);
+});
+
+test('groups: when someone is removed, the rest carry on', () => {
+  const { g, a, b, c, ab, start } = groupGame();
+  start();
+  g.castBallot(c.id, keys(g), []);
+  g.removePlayer(a.id);
+  assert.equal(g.currentOwner().id, ab.id);
+  assert.equal(g.view({}).groups[0].name, 'Ben');
+  assert.equal(Object.keys(g.state.voting.ballots).length, 1);
+  g.removePlayer(b.id); // nobody left in the group, so its round is off
+  assert.equal(g.state.groups.length, 1);
+  assert.equal(g.state.voting.owners.length, 2);
+  assert.deepEqual(g.state.voting.ballots, {});
+});
+
+test('groups: changing how groups vote starts the votes over', () => {
+  const { g, c, start } = groupGame();
+  start();
+  g.castBallot(c.id, keys(g), []);
+  assert.throws(() => g.updateSettings({ groupVotes: false }), /showcase/);
+  g.startShowcase();
+  g.updateSettings({ groupVotes: false });
+  assert.deepEqual(g.state.voting.ballots, {});
+  g.startVoting();
+  assert.equal(g.eligibleVoters().length, 3);
+});
+
+test('groups move together in the presenting order, and stay for the next game', () => {
+  const { g, a, b, c, d, e, ab, cd, start } = groupGame();
+  g.movePlayer(e.id, -1);
+  assert.deepEqual(g.state.order, [a, b, e, c, d].map((p) => p.id));
+  g.movePlayer(b.id, 1);
+  assert.deepEqual(g.state.order, [e, a, b, c, d].map((p) => p.id));
+  start();
+  g.newGame({ keepPlayers: true });
+  assert.deepEqual(g.state.groups.map((x) => [x.id, x.submitted, x.movies.length, x.draft.length]), [[ab.id, false, 0, 0], [cd.id, false, 0, 0]]);
+});
+
+test('names the host adds wait for a phone, and only vote once someone has one', () => {
+  const g = new Game();
+  g.updateSettings({ moviesPerPerson: 1, groupVotes: false });
+  const [a, b] = ['Ann', 'Ben'].map((n) => g.addPlayer(n)); // still in setup
+  g.makeGroup([a.id, b.id]);
+  g.openLobby();
+  const c = g.join('Cat');
+  const { token } = a;
+  g.claim(a.id);
+  g.leave(a.id); // "that's not me"
+  assert.equal(a.joined, false);
+  assert.equal(g.playerByToken(token), null);
+  g.claim(a.id);
+  g.setMovies(a.id, [movie('a1')]);
+  g.setMovies(c.id, [movie('c1')]);
+  g.startShowcase(); g.startVoting(); g.nextRound();
+  assert.equal(g.currentOwner().id, c.id);
+  assert.deepEqual(g.eligibleVoters().map((u) => u.id), [a.id]);
+  g.claim(b.id);
+  assert.equal(g.eligibleVoters().length, 2);
+});

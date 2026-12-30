@@ -1,4 +1,4 @@
-/* global io, Sortable, $, $$, esc, h, toast, emit, runtime, posterImg, metaLine, confetti, pickedBy, lineupOrder, lineupText, shareText */
+/* global io, Sortable, $, $$, esc, h, toast, emit, runtime, posterImg, metaLine, confetti, unitOf, joinNames, avatars, pickedBy, lineupOrder, lineupText, shareText */
 // The phone app.
 
 const socket = io();
@@ -20,10 +20,19 @@ const store = {
   get name() { return localStorage.getItem('mg-name') || ''; },
   set name(v) { localStorage.setItem('mg-name', v); },
   get draftKey() { return `mg-draft-${S?.id}-${me?.id}`; },
+  // A group's draft is shared through the server; your own stays on this phone.
   draft() {
+    if (pickUnit().members) return [...(pickUnit().draft || [])];
     try { return JSON.parse(localStorage.getItem(this.draftKey)) || []; } catch { return []; }
   },
-  saveDraft(d) { localStorage.setItem(this.draftKey, JSON.stringify(d)); },
+  saveDraft(d) { if (!pickUnit().members) localStorage.setItem(this.draftKey, JSON.stringify(d)); },
+  async setPick(slot, pick) {
+    if (pickUnit().members) return emit(socket, 'player:draftPick', { slot, pick });
+    const d = this.draft();
+    d[slot] = pick;
+    this.saveDraft(d);
+    return { ok: true };
+  },
 };
 
 socket.on('connect', async () => {
@@ -44,7 +53,23 @@ socket.on('state', (s) => {
 });
 
 const mePublic = () => S.players.find((p) => p.id === me?.id);
-const player = (id) => S.players.find((p) => p.id === id);
+const unit = (id) => unitOf(S, id);
+const myGroup = () => S.groups.find((g) => g.id === mePublic()?.groupId);
+const pickUnit = () => (S.settings.groupPicks && myGroup()) || mePublic();
+const voteUnit = () => (S.settings.groupVotes && myGroup()) || mePublic();
+// The other people in my group, as "Ben" or "Ben & Cat".
+const partners = () => joinNames((myGroup()?.members || []).filter((id) => id !== me.id).map((id) => unit(id).name));
+
+// Says who you're grouped with and what you do together.
+function groupNote() {
+  const { groupPicks, groupVotes } = S.settings;
+  const who = partners();
+  if (!who || (!groupPicks && !groupVotes)) return '';
+  const what = groupPicks && groupVotes ? 'You pick movies and vote together. Any of your phones works, or just one.'
+    : groupPicks ? 'You pick movies together, on any of your phones. When it\'s time to vote, everyone votes on their own phone.'
+      : 'You each pick your own movies, then vote together with one shared ballot.';
+  return `<div class="group-note"><span>👥</span><div><b>You're in a group with ${esc(who)}</b><br>${what}</div></div>`;
+}
 
 function renderMe() {
   const p = me && mePublic();
@@ -54,13 +79,14 @@ function renderMe() {
 // Only redraw when something this phone shows actually changed.
 function viewSig() {
   if (!S) return 'none';
-  const base = { phase: S.phase, me: me?.id, mine: mePublic(), n: S.settings.moviesPerPerson };
+  if (!me) return JSON.stringify([S.phase, S.id, freeNames(), S.groups.map((g) => g.name), S.settings.groupPicks, S.settings.groupVotes]);
+  const base = { phase: S.phase, me: me?.id, mine: mePublic(), group: myGroup(), gp: S.settings.groupPicks, gv: S.settings.groupVotes, n: S.settings.moviesPerPerson };
   switch (S.phase) {
     case 'showcase': return JSON.stringify({ ...base, sc: S.showcase.slide });
     case 'voting': {
       const v = S.voting;
-      const iVoted = v.voted.includes(me?.id);
-      return JSON.stringify({ ...base, r: v.round, rev: v.revealed, my: v.myBallot, el: v.eligible, voted: iVoted ? v.voted.length : 0, res: S.results[v.ownerId], editingVote, owner: player(v.ownerId) });
+      const iVoted = Boolean(v.myBallot);
+      return JSON.stringify({ ...base, r: v.round, rev: v.revealed, my: v.myBallot, el: v.canVote, voted: iVoted ? v.voted.length : 0, res: S.results[v.ownerId], editingVote, owner: unit(v.ownerId) });
     }
     case 'finale': return JSON.stringify({ ...base, f: S.finale, w: S.winners.length });
     default: return JSON.stringify({ ...base, players: S.players.length, w: S.winners, rv: S.reveal });
@@ -87,20 +113,27 @@ function renderJoin() {
     app.innerHTML = `<div class="screen center"><div class="big-emoji">🎬</div><h1>Almost ready</h1><p class="lead">The host is still setting up the game. This page will update by itself.</p></div>`;
     return;
   }
+  const free = freeNames();
+  const typed = $('#name')?.value ?? store.name; // keep half-typed text when the list changes
+  const typing = document.activeElement?.id === 'name';
   app.innerHTML = `
   <div class="screen">
     <div class="big-emoji">🍿</div>
     <h1 class="center">Join the game</h1>
-    <p class="lead center">What should we call you?</p>
+    ${free.length ? `
+    <p class="lead center">Which one are you?</p>
+    <div class="stack">
+      ${free.map((p) => `<button class="who" data-who="${p.id}">${avatars(S, p)}
+        <span class="grow"><b>${esc(p.name)}</b>${p.with ? `<small>👥 In a group with ${esc(p.with)}</small>` : ''}</span></button>`).join('')}
+    </div>
+    <p class="lead center" style="margin-top:24px">Not on the list?</p>` : '<p class="lead center">What should we call you?</p>'}
     <form id="joinForm" class="stack">
-      <input type="text" id="name" maxlength="20" placeholder="Your name" autocomplete="nickname" value="${esc(store.name)}" required>
-      <button class="btn big block" type="submit">I'm in!</button>
+      <input type="text" id="name" maxlength="20" placeholder="Your name" autocomplete="nickname" value="${esc(typed)}" required>
+      <button class="btn ${free.length ? 'ghost' : 'big'} block" type="submit">I'm in!</button>
     </form>
   </div>`;
-  $('#joinForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const name = $('#name').value.trim();
-    if (!name) return;
+  if (typing) $('#name').focus();
+  const join = async (name) => {
     const r = await emit(socket, 'player:join', { name });
     if (r.ok) {
       me = r.player;
@@ -109,6 +142,21 @@ function renderJoin() {
       render(true);
     }
   };
+  $$('[data-who]').forEach((b) => { b.onclick = () => join(unit(b.dataset.who).name); });
+  $('#joinForm').onsubmit = (e) => {
+    e.preventDefault();
+    const name = $('#name').value.trim();
+    if (name) join(name);
+  };
+}
+
+// Names the host added that no phone has picked yet.
+function freeNames() {
+  const { groupPicks, groupVotes } = S.settings;
+  return S.players.filter((p) => !p.joined).map((p) => {
+    const g = (groupPicks || groupVotes) && S.groups.find((x) => x.id === p.groupId);
+    return { ...p, with: g ? joinNames(g.members.filter((id) => id !== p.id).map((id) => unit(id).name)) : '' };
+  });
 }
 
 function renderWait() {
@@ -118,7 +166,8 @@ function renderWait() {
 // ---------------------------------------------------------------- picking movies
 
 function renderPicking() {
-  const mine = mePublic();
+  const mine = pickUnit();
+  const together = Boolean(mine.members) && Boolean(partners());
   const n = S.settings.moviesPerPerson;
   if (mine.submitted) {
     app.innerHTML = `
@@ -126,8 +175,9 @@ function renderPicking() {
       <div class="big-emoji">✅</div>
       <h1 class="center">You're locked in!</h1>
       <p class="lead center">Waiting for everyone else. Keep your picks secret until the showcase 🤫</p>
+      ${groupNote()}
       <div class="stack">${mine.movies.map((m) => miniMovie(m)).join('')}</div>
-      <div class="sticky-bottom"><button class="btn ghost block" id="edit">Change my picks</button></div>
+      <div class="sticky-bottom"><button class="btn ghost block" id="edit">Change ${together ? 'our' : 'my'} picks</button></div>
     </div>`;
     $('#edit').onclick = async () => {
       store.saveDraft(mine.movies.map(pickFromMovie));
@@ -145,8 +195,9 @@ function renderPicking() {
 
   app.innerHTML = `
   <div class="screen">
-    <h1>Your ${n === 1 ? 'movie' : `${n} movies`}</h1>
+    <h1>Your ${together ? 'group\'s ' : ''}${n === 1 ? 'movie' : `${n} movies`}</h1>
     <p class="lead">Pick ${n === 1 ? 'a movie' : 'movies'} you'd love to watch together. You'll pitch ${n === 1 ? 'it' : 'them'} on the big screen!</p>
+    ${groupNote()}
     <div class="stack">
       ${draft.map((d, i) => (d ? `
         <div class="slot filled" data-i="${i}">
@@ -162,17 +213,25 @@ function renderPicking() {
         </div>`)).join('')}
     </div>
     <div class="sticky-bottom">
-      <button class="btn big block" id="submit" ${filled === n ? '' : 'disabled'}>${filled === n ? 'Lock in my picks 🎬' : `${filled} of ${n} picked`}</button>
+      <button class="btn big block" id="submit" ${filled === n ? '' : 'disabled'}>${filled === n ? `Lock in ${together ? 'our' : 'my'} picks 🎬` : `${filled} of ${n} picked`}</button>
+      ${mePublic().invited ? `<p class="center" style="margin:14px 0 0;font-size:14px"><a href="#" id="notMe">Not ${esc(mePublic().name)}? Pick another name</a></p>` : ''}
     </div>
   </div>`;
+  if ($('#notMe')) {
+    $('#notMe').onclick = async (e) => {
+      e.preventDefault();
+      if (!(await emit(socket, 'player:leave')).ok) return;
+      me = null;
+      store.token = null;
+      render(true);
+    };
+  }
 
   $$('.slot').forEach((el) => { el.onclick = () => openSearch(Number(el.dataset.i)); });
   $$('[data-remove]').forEach((b) => {
-    b.onclick = (e) => {
+    b.onclick = async (e) => {
       e.stopPropagation();
-      const d = store.draft();
-      d[Number(b.dataset.remove)] = null;
-      store.saveDraft(d);
+      await store.setPick(Number(b.dataset.remove), null);
       render(true);
     };
   });
@@ -180,7 +239,7 @@ function renderPicking() {
     const btn = $('#submit');
     btn.disabled = true;
     btn.textContent = 'Loading movie details…';
-    const r = await emit(socket, 'player:setMovies', { picks: store.draft() });
+    const r = await emit(socket, 'player:setMovies', { picks: store.draft().slice(0, n) });
     if (!r.ok) render(true);
     else { sfxPop(); }
   };
@@ -309,10 +368,9 @@ async function openDetail(result, slot) {
     $$('.posters-pick button').forEach((x) => x.classList.remove('on'));
     $('#bigPoster').innerHTML = posterImg({ ...movie, poster: chosenPoster });
   };
-  $('#choose').onclick = () => {
-    const d = store.draft();
-    d[slot] = { key: movie.key, title: movie.title, year: movie.year, poster: chosenPoster };
-    store.saveDraft(d);
+  $('#choose').onclick = async () => {
+    const r = await store.setPick(slot, { key: movie.key, title: movie.title, year: movie.year, poster: chosenPoster });
+    if (!r.ok) return;
     closeSheet();
     sfxPop();
     render(true);
@@ -324,8 +382,8 @@ async function openDetail(result, slot) {
 function renderShowcase() {
   const { slides, slide } = S.showcase;
   const cur = slides[slide];
-  const mine = cur.playerId === me.id;
-  const p = cur.playerId && player(cur.playerId);
+  const mine = cur.playerId === pickUnit().id;
+  const p = cur.playerId && unit(cur.playerId);
 
   if (mine) {
     const m = cur.type === 'movie' ? p.movies[cur.index] : null;
@@ -347,8 +405,8 @@ function renderShowcase() {
   }
   let body;
   if (cur.type === 'end') body = '<div class="big-emoji">🗳️</div><h1 class="center">Voting starts soon</h1>';
-  else if (cur.type === 'intro') body = `<div class="big-emoji">${p.emoji}</div><h1 class="center">${esc(p.name)} is up!</h1><p class="lead center">Eyes on the big screen 👀</p>`;
-  else body = `<p class="lead">${esc(p.name)} is pitching:</p>${miniMovie(p.movies[cur.index])}`;
+  else if (cur.type === 'intro') body = `<div class="big-emoji">${p.emoji}</div><h1 class="center">${esc(p.name)} ${p.members?.length > 1 ? 'are' : 'is'} up!</h1><p class="lead center">Eyes on the big screen 👀</p>`;
+  else body = `<p class="lead">${esc(p.name)} ${p.members?.length > 1 ? 'are' : 'is'} pitching:</p>${miniMovie(p.movies[cur.index])}`;
   app.innerHTML = `<div class="screen">${body}</div>`;
 }
 
@@ -363,10 +421,24 @@ function shuffled(list) {
   return a;
 }
 
+function sharedVoteNote(v, owner) {
+  const { members } = voteUnit();
+  const sitsOut = !S.settings.allowSelfVote && members.includes(owner.id);
+  const others = members.filter((id) => id !== me.id && !(sitsOut && id === owner.id)).map((id) => unit(id).name);
+  const phones = members.filter((id) => v.canVote.includes(id)).length;
+  const text = [
+    sitsOut ? `<b>${esc(owner.name)} sits this one out.</b>` : '',
+    others.length ? `<b>One vote for you and ${esc(joinNames(others))}.</b> Decide together, then send it from ${phones > 1 ? 'any of your phones' : 'this phone'}.` : "You cast your group's vote.",
+  ].filter(Boolean).join(' ');
+  return `<div class="group-note"><span>👥</span><div>${text}</div></div>`;
+}
+
 function renderVoting() {
   const v = S.voting;
-  const owner = player(v.ownerId);
+  const owner = unit(v.ownerId);
   const mine = mePublic();
+  const ours = owner.members?.length > 1; // the movies being voted on are my group's, if they're mine
+  const shared = voteUnit().members?.length > 1;
   const movies = owner.movies;
   const roundKey = `${S.id}:${v.ownerId}`;
   if (voteRound !== roundKey) { voteRound = roundKey; editingVote = false; ballotDraft = null; }
@@ -380,16 +452,18 @@ function renderVoting() {
     const win = movies.find((m) => m.key === res?.winner);
     app.innerHTML = `<div class="screen center"><div class="big-emoji">🏆</div><p class="lead">${esc(owner.name)}'s movie is…</p>
       <h1>${esc(win?.title || '?')}</h1><p class="lead">Look at the big screen!</p></div>`;
-    if (owner.id === me.id && win) confetti(80);
+    if (owner.id === pickUnit().id && win) confetti(80);
     return;
   }
 
-  if (!v.eligible.includes(me.id)) {
+  if (!v.canVote.includes(me.id)) {
+    const standIns = shared ? voteUnit().members.filter((id) => v.canVote.includes(id)).map((id) => unit(id).name) : [];
     app.innerHTML = `
     <div class="screen">
       <div class="big-emoji">😎</div>
-      <h1 class="center">Your movies are up!</h1>
+      <h1 class="center">Your ${ours ? 'group\'s ' : ''}movies are up!</h1>
       <p class="lead center">Sit back while everyone ranks your picks. No lobbying… or maybe a little.</p>
+      ${standIns.length ? `<div class="group-note"><span>👥</span><div><b>${esc(joinNames(standIns))}</b> can send in your group's vote this round.</div></div>` : ''}
       <div class="stack">${movies.map((m) => miniMovie(m)).join('')}</div>
     </div>`;
     return;
@@ -400,13 +474,13 @@ function renderVoting() {
     <div class="screen">
       <div class="big-emoji">🗳️</div>
       <h1 class="center">Vote in!</h1>
-      <p class="lead center">${v.voted.length} of ${v.eligible.length} have voted.</p>
+      <p class="lead center">${shared ? `${v.myBallot.by === me.id ? 'You' : esc(unit(v.myBallot.by)?.name || 'Your group')} sent this in for your group. ` : ''}${v.voted.length} of ${v.eligible.length} votes are in.</p>
       <div class="stack">${v.myBallot.ranking.map((k, i) => {
     const m = movies.find((x) => x.key === k);
     const vetoed = v.myBallot.vetoes.includes(k);
     return miniMovie(m, '', `<div style="font-weight:800;color:${vetoed ? 'var(--red)' : 'var(--gold)'}">${vetoed ? '🚫 Vetoed' : `#${i + 1}`}</div>`);
   }).join('')}</div>
-      <div class="sticky-bottom"><button class="btn ghost block" id="change">Change my vote</button></div>
+      <div class="sticky-bottom"><button class="btn ghost block" id="change">Change ${shared ? 'our' : 'my'} vote</button></div>
     </div>`;
     $('#change').onclick = () => { editingVote = true; ballotDraft = null; render(true); };
     return;
@@ -428,6 +502,7 @@ function renderVoting() {
   <div class="screen">
     <h2>Rank ${esc(owner.name)}'s movies</h2>
     <p class="lead" style="margin-bottom:10px">Drag to reorder: the one you most want to watch on top.</p>
+    ${shared ? sharedVoteNote(v, owner) : ''}
     ${anyVetoes ? `<p class="muted" style="margin:0 0 12px;font-size:14px">🚫 Vetoes left for the whole game: <b style="color:var(--text)">${vetoLeft}</b>${S.settings.anonymousVetoes ? ' · vetoes are anonymous' : ' · vetoes are <b>not</b> anonymous'}</p>` : ''}
     <div class="labels"><span>Most want ↑</span></div>
     <div class="rank-list ${movies.length > 3 ? 'compact' : ''}" id="rank">
@@ -445,8 +520,8 @@ function renderVoting() {
     </div>
     <div class="labels"><span>Least want ↓</span></div>
     <div class="sticky-bottom">
-      <button class="btn big block" id="vote">Submit my vote</button>
-      ${editingVote ? '<button class="btn ghost block" id="cancelEdit" style="margin-top:10px">Keep my old vote</button>' : ''}
+      <button class="btn big block" id="vote">Submit ${shared ? 'our' : 'my'} vote</button>
+      ${editingVote ? '<button class="btn ghost block" id="cancelEdit" style="margin-top:10px">Keep the old vote</button>' : ''}
     </div>
   </div>`;
 
@@ -505,7 +580,7 @@ function renderLineup() {
     const w = S.winners.find((x) => x.ownerId === id);
     if (!w) return '';
     const done = f?.watched.includes(id);
-    return miniMovie(w.movie, done ? 'done' : '', `<div class="muted" style="font-size:13px;margin-top:4px">${player(id)?.emoji || ''} ${esc(pickedBy(w, S.players))}${done ? ' · ✓ watched' : ''}</div>`);
+    return miniMovie(w.movie, done ? 'done' : '', `<div class="muted" style="font-size:13px;margin-top:4px">${unit(id)?.emoji || ''} ${esc(pickedBy(w, S))}${done ? ' · ✓ watched' : ''}</div>`);
   }).join('')}
     </div>
     ${order.length && !bigReveal ? '<button class="btn ghost block" id="share" style="margin-top:20px">📤 Share the lineup</button>' : ''}

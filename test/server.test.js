@@ -68,4 +68,18 @@ test('phones: ids can not be used to impersonate, tokens bring you back', async 
   assert.equal(host.state.tmdbStatus, 'none');
   await host.ask('host:action', { type: 'newGame' });
   await host.until((v) => v.players.length === 0);
+
+  // The host names people and groups them before they scan in.
+  await host.ask('host:action', { type: 'addPlayer', name: 'Dee' });
+  await host.ask('host:action', { type: 'addPlayer', name: 'Eli' });
+  await host.until((v) => v.players.length === 2);
+  await host.ask('host:action', { type: 'makeGroup', playerIds: host.state.players.map((p) => p.id) });
+  const [dee, eli] = [connect(), connect()];
+  await dee.ask('player:join', { name: 'Dee' });
+  await eli.ask('player:join', { name: 'eli' });
+  await host.until((v) => v.players.length === 2 && v.players.every((p) => p.joined));
+  assert.equal((await dee.ask('player:draftPick', { slot: 0, pick: { key: 'x', title: 'X', poster: 'javascript:1' } })).ok, true);
+  await eli.until((v) => v.groups[0].draft[0]?.title === 'X'); // the other phone sees it
+  assert.equal(eli.state.groups[0].draft[0].poster, null);
+  assert.equal(host.state.groups[0].draft, null);
 });

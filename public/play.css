@@ -19,6 +19,14 @@ body { min-height: 100dvh; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .sticky-bottom { position: sticky; bottom: 0; padding: 14px 0 calc(14px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 35%); margin-top: 16px; }
 
+/* groups */
+.group-note { display: flex; gap: 12px; align-items: center; padding: 12px 14px; margin: 0 0 16px; border-radius: 14px; background: var(--card2); border: 1px solid var(--line); font-size: 14px; line-height: 1.45; color: var(--muted); }
+.group-note b { color: var(--text); }
+.group-note > span { font-size: 24px; }
+.who { display: flex; gap: 14px; align-items: center; width: 100%; padding: 12px 14px; border-radius: 16px; background: var(--card); border: 2px solid var(--line); cursor: pointer; text-align: left; font-size: 19px; }
+.who:active { border-color: var(--gold); }
+.who small { display: block; margin-top: 3px; font-size: 14px; color: var(--muted); }
+
 /* picking */
 .slot {
   display: flex; gap: 14px; align-items: center; padding: 12px; border-radius: 16px; background: var(--card);

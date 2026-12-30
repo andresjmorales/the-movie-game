@@ -23,7 +23,7 @@ body.fullscreen .topbar:hover { opacity: 1; }
 .setting { display: flex; justify-content: space-between; align-items: center; gap: 24px; }
 .setting h3 { font-family: var(--body); font-weight: 700; font-size: 19px; letter-spacing: 0; }
 .setting p { margin: 6px 0 0; color: var(--muted); font-size: 14px; line-height: 1.4; }
-.setting.col { flex-direction: column; align-items: stretch; }
+.setting.col { flex-direction: column; align-items: stretch; justify-content: flex-start; }
 .finale-modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
 .finale-modes button {
   border: 1.5px solid var(--line); background: var(--card2); border-radius: 14px; padding: 14px 8px; cursor: pointer;
@@ -31,6 +31,17 @@ body.fullscreen .topbar:hover { opacity: 1; }
 }
 .finale-modes button span { font-size: 30px; }
 .finale-modes button.on { border-color: var(--gold); background: rgba(255, 201, 74, 0.12); }
+
+/* ---------- groups ---------- */
+.groups { display: grid; gap: 14px; }
+.groups form input { flex: 1; min-width: 0; }
+.groups p { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.group-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 12px; background: var(--card2); }
+.pick { display: inline-flex; border-radius: 999px; background: var(--card2); border: 1.5px solid var(--line); overflow: hidden; }
+.pick button { border: 0; background: transparent; padding: 8px 14px; font-weight: 700; cursor: pointer; }
+.pick button + button { padding: 8px 12px 8px 2px; color: var(--muted); }
+.pick.on { border-color: var(--gold); background: rgba(255, 201, 74, 0.16); }
+.player-tile.away { border-style: dashed; opacity: 0.65; }
 
 /* ---------- lobby ---------- */
 .lobby { display: grid; grid-template-columns: minmax(300px, 36vw) 1fr; gap: 4vw; align-items: start; flex: 1; }
@@ -54,6 +65,7 @@ body.fullscreen .topbar:hover { opacity: 1; }
 .slide .content { position: relative; z-index: 1; width: 100%; height: 100%; padding: 4vh 6vw 12vh; display: flex; align-items: center; gap: 5vw; }
 .slide.intro .content { flex-direction: column; justify-content: center; text-align: center; gap: 2vh; }
 .slide.intro .avatar { width: 18vh; height: 18vh; font-size: 11vh; }
+.slide.intro .avatars .avatar { width: 15vh; height: 15vh; font-size: 9vh; }
 .slide.intro h1 { font-size: clamp(60px, 10vw, 180px); }
 .slide.intro .peek { display: flex; gap: 2vw; margin-top: 3vh; }
 .slide.intro .peek > * { width: 12vw; max-width: 180px; filter: blur(14px) brightness(0.6); }
