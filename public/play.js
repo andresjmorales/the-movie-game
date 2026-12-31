@@ -8,7 +8,8 @@ const sheet = $('#sheet');
 let S = null;
 let me = null; // my player record
 let lastSig = '';
-let ballotDraft = null; // { roundKey, order: [keys], vetoes: Set }
+let ballotDraft = null; // { roundKey, order: [keys], vetoes: Set, vetoing: choosing what to veto }
+let infoFor = null; // whose movie the info sheet is showing
 let editingVote = false;
 let voteRound = null; // the round this phone last drew
 let dragging = false;
@@ -80,7 +81,7 @@ function renderMe() {
 function viewSig() {
   if (!S) return 'none';
   if (!me) return JSON.stringify([S.phase, S.id, freeNames(), S.groups.map((g) => g.name), S.settings.groupPicks, S.settings.groupVotes]);
-  const base = { phase: S.phase, me: me?.id, mine: mePublic(), group: myGroup(), gp: S.settings.groupPicks, gv: S.settings.groupVotes, n: S.settings.moviesPerPerson };
+  const base = { phase: S.phase, me: me?.id, mine: mePublic(), group: myGroup(), gp: S.settings.groupPicks, gv: S.settings.groupVotes, vc: S.settings.voteCount, n: S.settings.moviesPerPerson };
   switch (S.phase) {
     case 'showcase': return JSON.stringify({ ...base, sc: S.showcase.slide });
     case 'voting': {
@@ -96,6 +97,7 @@ function viewSig() {
 function render(force = false) {
   renderMe();
   if (!S || dragging) return;
+  if (infoFor && (S.phase !== 'voting' || S.voting.revealed || S.voting.ownerId !== infoFor)) closeSheet();
   const sig = viewSig();
   if (sig === lastSig && !force) return;
   lastSig = sig;
@@ -259,7 +261,7 @@ function miniMovie(m, cls = '', extra = '') {
 let searchTimer;
 let searchSeq = 0;
 
-function closeSheet() { sheet.classList.add('hidden'); sheet.innerHTML = ''; }
+function closeSheet() { sheet.classList.add('hidden'); sheet.innerHTML = ''; infoFor = null; }
 
 function openSearch(slot) {
   sheet.classList.remove('hidden');
@@ -412,6 +414,28 @@ function renderShowcase() {
 
 // ---------------------------------------------------------------- voting
 
+// A reminder of what a movie is about, while voting.
+function openInfo(m) {
+  infoFor = S.voting.ownerId;
+  sheet.classList.remove('hidden');
+  sheet.innerHTML = `
+    <div class="sheet-head"><button class="btn ghost small" id="back">← Back to voting</button></div>
+    <div class="sheet-body">
+      <div class="detail-hero">
+        <div class="poster-col">${posterImg(m)}</div>
+        <div>
+          <h2>${esc(m.title)}</h2>
+          <div class="detail-meta">${metaLine(m)}</div>
+          ${m.director ? `<div class="muted" style="margin-top:8px;font-size:14px">Dir. ${esc(m.director)}</div>` : ''}
+        </div>
+      </div>
+      ${m.tagline ? `<p class="detail-plot"><i>“${esc(m.tagline)}”</i></p>` : ''}
+      <p class="detail-plot">${esc(m.plot || 'No description for this one.')}</p>
+      ${m.cast?.length ? `<p class="muted" style="margin-top:14px;font-size:14px;line-height:1.5">Starring ${m.cast.map(esc).join(', ')}</p>` : ''}
+    </div>`;
+  $('#back').onclick = closeSheet;
+}
+
 function shuffled(list) {
   const a = [...list];
   for (let i = a.length - 1; i > 0; i--) {
@@ -489,39 +513,44 @@ function renderVoting() {
   // Build or restore the ballot being edited.
   if (!ballotDraft || ballotDraft.roundKey !== roundKey) {
     ballotDraft = v.myBallot
-      ? { roundKey, order: [...v.myBallot.ranking], vetoes: new Set(v.myBallot.vetoes) }
+      ? { roundKey, order: [...v.myBallot.ranking], vetoes: new Set(v.myBallot.vetoes), vetoing: false }
       // Random starting order, so not dragging anything doesn't favor the presenter's first movie.
-      : { roundKey, order: shuffled(movies.map((m) => m.key)), vetoes: new Set() };
+      : { roundKey, order: shuffled(movies.map((m) => m.key)), vetoes: new Set(), vetoing: false };
   }
   const prevVetoes = v.myBallot ? v.myBallot.vetoes.length : 0;
   const vetoBudget = (mine.vetoesLeft ?? 0) + prevVetoes;
   const vetoLeft = vetoBudget - ballotDraft.vetoes.size;
-  const anyVetoes = S.settings.vetoesPerPerson > 0;
+  if (vetoLeft <= 0) ballotDraft.vetoing = false;
+  const { vetoing } = ballotDraft;
 
   app.innerHTML = `
   <div class="screen">
     <h2>Rank ${esc(owner.name)}'s movies</h2>
-    <p class="lead" style="margin-bottom:10px">Drag to reorder: the one you most want to watch on top.</p>
+    <p class="lead" style="margin-bottom:10px">Drag to reorder: the one you most want to watch on top.${S.settings.voteCount === 'points' ? ' Higher spots earn more points.' : ''}</p>
     ${shared ? sharedVoteNote(v, owner) : ''}
-    ${anyVetoes ? `<p class="muted" style="margin:0 0 12px;font-size:14px">🚫 Vetoes left for the whole game: <b style="color:var(--text)">${vetoLeft}</b>${S.settings.anonymousVetoes ? ' · vetoes are anonymous' : ' · vetoes are <b>not</b> anonymous'}</p>` : ''}
     <div class="labels"><span>Most want ↑</span></div>
-    <div class="rank-list ${movies.length > 3 ? 'compact' : ''}" id="rank">
+    <div class="rank-list ${movies.length > 3 ? 'compact' : ''} ${vetoing ? 'vetoing' : ''}" id="rank">
       ${ballotDraft.order.map((k, i) => {
     const m = movies.find((x) => x.key === k);
     const vetoed = ballotDraft.vetoes.has(k);
     return `<div class="rank-item ${vetoed ? 'vetoed' : ''}" data-key="${esc(k)}">
           <div class="n">${i + 1}</div>
           <div class="thumb">${posterImg(m)}</div>
-          <div class="grow"><div class="t">${esc(m.title)}</div><div class="muted" style="font-size:13px">${esc(m.year || '')}</div></div>
-          ${anyVetoes ? `<button class="veto-btn ${vetoed ? 'on' : ''}" data-veto="${esc(k)}" ${!vetoed && vetoLeft <= 0 ? 'disabled' : ''} aria-label="${vetoed ? 'Vetoed' : 'Veto'}">🚫 <span>${vetoed ? 'Vetoed' : 'Veto'}</span></button>` : ''}
-          <div class="grip">⠿</div>
+          <div class="grow"><div class="t">${esc(m.title)}</div><div class="muted" style="font-size:13px">${vetoed ? '🚫 Vetoed' : esc(m.year || '')}</div></div>
+          ${vetoed ? `<button class="row-btn undo" data-undo="${esc(k)}">Undo</button>`
+    : vetoing ? `<button class="row-btn" aria-label="Veto ${esc(m.title)}">🚫</button>` : ''}
+          ${vetoing ? '' : `<button class="row-btn info" aria-label="About ${esc(m.title)}"></button><div class="grip">⠿</div>`}
         </div>`;
   }).join('')}
     </div>
     <div class="labels"><span>Least want ↓</span></div>
-    <div class="sticky-bottom">
+    <div class="sticky-bottom ${vetoing ? 'solid' : ''}">
+      ${vetoing ? `
+      <div class="veto-line"><b>Tap the movie you want to veto.</b><br>It can't win. ${S.settings.anonymousVetoes ? 'Nobody will see it was you.' : 'Everyone will see it was you.'}</div>
+      <button class="btn ghost block" id="vetoMode" style="margin-top:10px">Cancel</button>` : `
       <button class="btn big block" id="vote">Submit ${shared ? 'our' : 'my'} vote</button>
       ${editingVote ? '<button class="btn ghost block" id="cancelEdit" style="margin-top:10px">Keep the old vote</button>' : ''}
+      ${vetoLeft > 0 ? `<div class="veto-line"><button class="link-btn" id="vetoMode">Use a veto</button> · ${vetoLeft} left for the whole game</div>` : ''}`}
     </div>
   </div>`;
 
@@ -529,7 +558,8 @@ function renderVoting() {
     animation: 160,
     ghostClass: 'sortable-ghost',
     chosenClass: 'sortable-chosen',
-    filter: '.veto-btn',
+    disabled: vetoing,
+    filter: '.row-btn',
     preventOnFilter: false,
     onStart: () => { dragging = true; },
     onEnd: () => {
@@ -540,19 +570,27 @@ function renderVoting() {
       render(); // catch up on anything that arrived mid-drag
     },
   });
-  $$('[data-veto]').forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      const k = b.dataset.veto;
-      if (ballotDraft.vetoes.has(k)) ballotDraft.vetoes.delete(k);
-      else {
-        if (ballotDraft.vetoes.size + 1 >= movies.length) toast('Heads up: if every movie gets vetoed, the least-vetoed one survives.');
-        ballotDraft.vetoes.add(k);
-      }
+  // Tapping a movie shows what it's about, or vetoes it after "Use a veto".
+  $$('#rank .rank-item').forEach((el) => {
+    el.onclick = () => {
+      const k = el.dataset.key;
+      if (!vetoing) { openInfo(movies.find((m) => m.key === k)); return; }
+      if (ballotDraft.vetoes.has(k)) return;
+      if (ballotDraft.vetoes.size + 1 >= movies.length) toast('Heads up: if every movie gets vetoed, the least-vetoed one survives.');
+      ballotDraft.vetoes.add(k);
+      ballotDraft.vetoing = false;
       render(true);
     };
   });
-  $('#vote').onclick = async () => {
+  $$('[data-undo]').forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      ballotDraft.vetoes.delete(b.dataset.undo);
+      render(true);
+    };
+  });
+  if ($('#vetoMode')) $('#vetoMode').onclick = () => { ballotDraft.vetoing = !vetoing; render(true); };
+  if ($('#vote')) $('#vote').onclick = async () => {
     const r = await emit(socket, 'player:ballot', { ranking: ballotDraft.order, vetoes: [...ballotDraft.vetoes] });
     if (r.ok) { editingVote = false; sfxPop(); render(true); }
     if (r.ok && S.settings.revealMode === 'end') toast('Vote saved! Winners are revealed at the end 🤫');

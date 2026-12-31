@@ -562,3 +562,18 @@ test('names the host adds wait for a phone, and only vote once someone has one',
   g.claim(b.id);
   assert.equal(g.eligibleVoters().length, 2);
 });
+
+test('votes can be counted by points, and each result remembers how it was counted', () => {
+  const { g } = setup();
+  g.updateSettings({ voteCount: 'nonsense' });
+  assert.equal(g.state.settings.voteCount, 'runoff');
+  voteAll(g); g.reveal();
+  g.nextRound();
+  g.updateSettings({ voteCount: 'points' });
+  voteAll(g); g.reveal();
+  const [first, second] = g.state.order.map((id) => g.view({ host: true }).results[id]);
+  assert.equal(first.method, 'runoff');
+  assert.ok(first.rounds.length);
+  assert.equal(second.method, 'points');
+  assert.deepEqual([second.winner, second.borda], ['b1', { b1: 4, b2: 2 }]);
+});

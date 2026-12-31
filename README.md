@@ -5,7 +5,7 @@ A party game for picking what to watch on a family trip. One laptop is the host 
 1. **Join:** the TV shows a QR code. Everyone scans it and types their name (or taps it, if the host already added it).
 2. **Pick:** each person searches for their movies on their phone (3 by default), picks the right year and can choose a different poster.
 3. **Showcase:** the TV turns into a slideshow: plot, cast, rating and a big poster for each pick. Each person pitches their own movies and can click through their slides and play the trailer from their phone.
-4. **Vote:** one round per person. Everyone drags that person's movies into order on their phone, from most to least wanted. Votes are counted as ranked choice (instant runoff). Each person also gets a few **vetoes** for the whole game: a vetoed movie can't win, whatever the votes say.
+4. **Vote:** one round per person. Everyone drags that person's movies into order on their phone, from most to least wanted. Tapping a movie shows its details again. Votes are counted as ranked choice (instant runoff), or by points if you prefer. Each person also gets a few **vetoes** for the whole game: a vetoed movie can't win, whatever the votes say.
 5. **Lineup:** each person ends up with one winning movie. Anyone can share the list from their phone.
 6. **Watch order:** spin a wheel, pull a slot-machine reel, flip a mystery card, or shuffle a few full watch orders and pick one. The winner's screen shows **where it's streaming**.
 
@@ -35,7 +35,7 @@ npm run tunnel
 
 Then open **http://localhost:3000** on the laptop. It opens the host screen. Plug in the HDMI, press **F** for full screen, choose your settings and open the lobby. Phones join by scanning the QR code.
 
-`npm run tunnel` also opens a free [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/). That gives the game a public `https://….trycloudflare.com` link, and the QR code switches to it automatically after a few seconds. Phones can then join from any Wi-Fi or over mobile data, with no account needed. The first run downloads the small `cloudflared` program, and the link changes each time you start the game.
+`npm run tunnel` also opens a free [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/). That gives the game a public `https://….trycloudflare.com` link, and the QR code appears once phones can find that link. That usually takes seconds, but Cloudflare can need several minutes; after 30 seconds the QR code offers the same-Wi-Fi address and switches to the public link when it's ready. Phones can then join from any Wi-Fi or over mobile data, with no account needed. The first run downloads the small `cloudflared` program, and the link changes each time you start the game.
 
 ### Without the tunnel
 
@@ -59,6 +59,7 @@ Everything is set on the host's first screen, including [groups](#groups). The *
 | Vote for your own movies | off | When off, you sit out the round for your own movies. |
 | Pick movies together | on | For [groups](#groups): one shared set of movies per group. |
 | Vote together | on | For [groups](#groups): one shared ballot per group. |
+| Counting votes | Ranked choice | **Ranked choice** or **Points**, see [Rules in detail](#rules-in-detail). Changing it only affects votes that haven't been revealed yet. |
 | Reveal winners | After each vote | **After each vote:** the winner is shown right after each person's round. **All at the end:** votes stay secret, then a "big reveal" walks through everyone's winner one by one. |
 | Watch-order reveal | Wheel | Wheel, Slot reel, Mystery cards or Shuffle orders. You can also switch on the last screen. |
 | TMDB key + region | — | Optional, see below. |
@@ -109,7 +110,8 @@ When everything's been watched, **Play again with the same people** starts a new
 
 ## Rules in detail
 
-- **Ranked choice:** for each person's movies, everyone's first choices are counted. If one movie has a majority, it wins. If not, the movie with the fewest first choices is knocked out, and those votes go to each voter's next choice. This repeats until one movie has a majority. Ties go to the movie that ranks higher overall (Borda count), then to a coin flip. The TV shows each round.
+- **Ranked choice** (the default): for each person's movies, everyone's first choices are counted. If one movie has a majority, it wins. If not, the movie with the fewest first choices is knocked out, and those votes go to each voter's next choice. This repeats until one movie has a majority. Ties go to the movie that ranks higher overall (Borda count), then to a coin flip. The TV walks through each step of the count. Second choices only matter once your first choice is knocked out.
+- **Points:** every ranking gives out points. With 3 movies, a first place is worth 3, second 2 and third 1, and the most points wins. This favors movies everyone likes over a few people's favorite. Vetoed movies get no points, and the others move up. Ties go to the movie with the most first places, then to a coin flip.
 - **Vetoes:** vetoed movies are out before counting starts. If *every* movie in a round gets vetoed, the one with the fewest vetoes survives.
 - **Same movie twice:** if one movie wins for two people, it's in the lineup once, as a shared pick.
 - **Ballots** start in a random order, so submitting without dragging doesn't favor anyone.
@@ -136,7 +138,7 @@ npm test
 
 - `server.js`: Express + Socket.IO server, QR code, movie search API
 - `lib/game.js`: game state and rules
-- `lib/rcv.js`: instant-runoff counting
+- `lib/rcv.js`: vote counting (instant runoff and points)
 - `lib/movies.js`: TMDB / IMDb / Wikipedia lookups
 - `lib/saves.js`: recent games, export and import
 - `public/host.*`: TV screen

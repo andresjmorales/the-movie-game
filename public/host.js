@@ -70,6 +70,14 @@ function toggle(name, value) {
   return `<label class="toggle"><input type="checkbox" data-setting="${name}" ${value ? 'checked' : ''}><span></span></label>`;
 }
 
+const COUNT_HINTS = {
+  runoff: 'Ranked choice: a movie needs more than half the votes. Until one has it, last place is knocked out and its votes move to the next choice.',
+  points: 'Points: with 3 movies, a first place is worth 3 points, second 2, third 1. The most points wins, so a movie everyone likes can beat a few people\'s favorite.',
+};
+function countSeg(st) {
+  return `<div class="seg">${[['runoff', 'Ranked choice'], ['points', 'Points']].map(([v, l]) => `<button data-count="${v}" class="${st.voteCount === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+}
+
 function tmdbStatusHtml() {
   return {
     ok: '✅ TMDB connected.',
@@ -105,6 +113,10 @@ function settingsHtml(st, { locked = false } = {}) {
     <div class="card setting">
       <div><h3>Vote for your own movies</h3><p>Off: you sit out the round for your own picks.</p></div>
       ${toggle('allowSelfVote', st.allowSelfVote)}
+    </div>
+    <div class="card setting col">
+      <div><h3>Counting votes</h3><p>${COUNT_HINTS[st.voteCount] || ''}</p></div>
+      ${countSeg(st)}
     </div>
     <div class="card setting col">
       <div><h3>Reveal winners</h3><p>Right after each person's vote, or keep them all secret for one big reveal at the end.</p></div>
@@ -205,6 +217,7 @@ function bindSettings(root) {
     i.blur();
   }));
   $$('[data-finale]', root).forEach((b) => b.addEventListener('click', () => act('settings', { settings: { finaleMode: b.dataset.finale } })));
+  $$('[data-count]', root).forEach((b) => b.addEventListener('click', () => act('settings', { settings: { voteCount: b.dataset.count } })));
   $$('[data-reveal]', root).forEach((b) => b.addEventListener('click', () => act('settings', { settings: { revealMode: b.dataset.reveal } })));
 }
 
@@ -290,8 +303,8 @@ function renderSetup() {
 // ---------------------------------------------------------------- lobby
 
 async function getJoinInfo() {
-  // Refetch when the server's join link changed (e.g. the tunnel just came up).
-  if (!joinInfo || (S?.joinUrl && joinInfo.url !== S.joinUrl)) joinInfo = await fetch('/api/join-info').then((r) => r.json());
+  // Refetch when the server's join link changed (e.g. the tunnel just came up or failed).
+  if (!joinInfo || (S?.joinUrl && (joinInfo.url !== S.joinUrl || joinInfo.tunnel !== S.tunnel))) joinInfo = await fetch('/api/join-info').then((r) => r.json());
   return joinInfo;
 }
 
@@ -330,11 +343,16 @@ function renderLobby() {
   </section>`;
   getJoinInfo().then((info) => {
     if (!$('#qr')) return;
+    if (info.tunnel === 'starting') {
+      $('#qr').textContent = 'Getting the link ready…';
+      $('#joinHint').textContent = 'The code appears here in a moment';
+      return;
+    }
     $('#qr').innerHTML = `<img src="${info.qr}" alt="QR code to join">`;
     $('#joinUrl').textContent = info.url.replace(/^https?:\/\//, '').replace(/\/$/, '');
     $('#joinHint').textContent = info.url.startsWith('https:')
       ? 'Scan with your phone camera · works on any Wi-Fi or mobile data'
-      : `Scan with your phone camera · same Wi-Fi as this laptop${info.tunnel === 'starting' ? ' · starting the public link…' : ''}`;
+      : `Scan with your phone camera · same Wi-Fi as this laptop${info.tunnel === 'slow' ? ' · public link still on its way…' : ''}`;
   }).catch(() => { $('#qr').textContent = 'Could not make QR code'; });
   if ($('#openSaved')) $('#openSaved').onclick = () => { renderMenu(); $('#menu').showModal(); };
   if ($('#groups')) $('#groups').onclick = () => { renderMenu(); $('#menu').showModal(); $('#menuGroups').scrollIntoView(); };
@@ -512,8 +530,8 @@ function renderVoting() {
 
   app.innerHTML = `
   <section class="screen">
-    ${revealHead(owner, `ROUND ${v.round + 1} OF ${v.totalRounds}`)}
-    <div class="vote-movies">${revealCards(owner, revealed ? result : null)}</div>
+    ${revealHead(owner, `VOTE ${v.round + 1} OF ${v.totalRounds}`)}
+    <div class="vote-movies ${revealed ? 'counted' : ''}">${revealCards(owner, revealed ? result : null)}</div>
     ${lower}
     <div class="footer-actions">${footer}</div>
   </section>`;
@@ -565,21 +583,68 @@ function revealCards(owner, result) {
   }).join('');
 }
 
-// The vote count, round by round.
+// The vote count as steps in plain words: { heading, lines: [{ key, n, cls }], text }.
+function countSteps(result, title) {
+  // With two movies tied, the count ends in a step with only the winner in it. The tie says it all.
+  const rounds = result.rounds.filter((r, i) => i === 0 || Object.keys(r.counts).length > 1);
+  const out = [];
+  return rounds.map((r, i) => {
+    const last = i === rounds.length - 1;
+    const keys = Object.keys(r.counts).sort((a, b) => r.counts[b] - r.counts[a]);
+    const total = keys.reduce((sum, k) => sum + r.counts[k], 0);
+    const heading = i === 0 ? 'First choices' : `${joinNames(out.map(title))} out, votes moved`;
+    const win = title(result.winner);
+    let text;
+    if (keys.length === 1) text = `${win} was the only movie left, so it wins.`;
+    else if (r.coinFlip) text = `A perfect tie! A coin flip picked ${win}.`;
+    else if (last && r.eliminated) text = `A tie! ${win} was ranked higher overall, so it wins.`;
+    else if (last) text = `${win} has ${r.counts[result.winner]} of ${total} votes. That's more than half, so it wins!`;
+    else {
+      const gone = r.eliminated;
+      const tied = keys.filter((k) => k !== gone && r.counts[k] === r.counts[gone]);
+      const why = !tied.length ? 'had the fewest votes'
+        : tied.some((k) => result.borda[k] === result.borda[gone]) ? 'tied for last and lost a coin flip'
+          : 'tied for last and was ranked lower overall';
+      text = `Nobody has more than half. ${title(gone)} ${why}, so it's out.${r.counts[gone] ? ' Its votes go to those voters\' next choice.' : ''}`;
+    }
+    if (r.eliminated) out.push(r.eliminated);
+    const cls = (k) => (last && k === result.winner ? 'win' : k === r.eliminated ? 'elim' : '');
+    return { heading, text, lines: keys.map((k) => ({ key: k, n: r.counts[k], share: total ? r.counts[k] / total : 0, cls: cls(k) })) };
+  });
+}
+
+// The points count as a single step, in the same shape as countSteps.
+function pointSteps(result, title) {
+  const keys = Object.keys(result.borda).sort((a, b) => result.borda[b] - result.borda[a] || (b === result.winner) - (a === result.winner));
+  const n = keys.length;
+  const win = title(result.winner);
+  const scale = keys.map((k, i) => `${ordinal(i + 1)} place = ${n - i}`).join(', ');
+  const why = {
+    firsts: `A tie on points! ${win} had more first places, so it wins.`,
+    flip: `A perfect tie! A coin flip picked ${win}.`,
+  }[result.tie] || `${win} has the most points, so it wins!`;
+  return [{
+    heading: 'Points from everyone\'s rankings',
+    text: n === 1 ? `${win} was the only movie left, so it wins.` : `${why} (${scale})`,
+    lines: keys.map((k) => ({ key: k, n: result.borda[k], share: result.borda[k] / (n * result.voterCount), cls: k === result.winner ? 'win' : '' })),
+  }];
+}
+const ordinal = (n) => `${n}${['st', 'nd', 'rd'][n - 1] || 'th'}`;
+
+// How the winner won, under the posters.
 function revealDetails(owner, result) {
   const title = (k) => owner.movies.find((m) => m.key === k)?.title || '?';
-  const rounds = result.rounds.map((r, i) => {
-    const lines = Object.entries(r.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => {
-      const c = k === r.eliminated ? 'elim' : (i === result.rounds.length - 1 && k === result.winner ? 'win' : '');
-      return `<div class="line ${c}"><span>${esc(title(k))}</span><b>${n}</b></div>`;
-    }).join('');
-    return `<div class="round-card fade-up" style="animation-delay:${0.8 + i * 0.4}s"><h4>Round ${i + 1}${r.coinFlip ? ' · tie → coin flip' : ''}</h4>${lines}</div>`;
-  }).join('');
+  if (!result.voterCount) return '<div class="center gold" style="margin-top:10px">No votes came in, so this one was picked at random.</div>';
+  const cards = (result.method === 'points' ? pointSteps : countSteps)(result, title).map((s, i, all) => `
+    <div class="round-card fade-up" style="animation-delay:${0.8 + i * 0.4}s">
+      <h4>${all.length > 1 ? `${i + 1}. ` : ''}${esc(s.heading)}</h4>
+      ${s.lines.map((l) => `<div class="line ${l.cls}"><i style="width:${l.share * 100}%"></i><span>${esc(title(l.key))}</span><b>${l.n}</b></div>`).join('')}
+      <p>${esc(s.text)}</p>
+    </div>`).join('');
   const notes = [];
-  if (result.vetoOverload) notes.push('Everything got vetoed, so the least-vetoed movie survives!');
-  if (!result.voterCount) notes.push('No votes came in, so this one was picked at random.');
-  return `<div class="center muted" style="margin-top:10px">${result.voterCount} vote${result.voterCount === 1 ? '' : 's'} · first choices counted, lowest knocked out until something has a majority</div>
-    <div class="rounds">${rounds}</div>${notes.map((n) => `<div class="center gold" style="margin-top:10px">${esc(n)}</div>`).join('')}`;
+  if (result.vetoOverload) notes.push('Everything got vetoed, so only the least-vetoed stayed in.');
+  else if (result.vetoed.length) notes.push('Vetoed movies are out before counting, so everyone\'s other choices move up.');
+  return `<div class="rounds">${cards}</div>${notes.map((n) => `<div class="center muted" style="margin-top:10px">${esc(n)}</div>`).join('')}`;
 }
 
 // Sound + confetti the first time a reveal is shown; no replays on redraw.
@@ -625,7 +690,7 @@ function renderResults() {
     app.innerHTML = `
     <section class="screen">
       ${revealHead(owner, `THE BIG REVEAL · ${step + 1} OF ${n}`)}
-      <div class="vote-movies">${revealCards(owner, result)}</div>
+      <div class="vote-movies ${result ? 'counted' : ''}">${revealCards(owner, result)}</div>
       ${result ? revealDetails(owner, result) : ''}
       <div class="footer-actions">
         <button class="btn ghost" id="back" data-back>← Back</button>
@@ -980,6 +1045,7 @@ function renderMenu() {
       <div class="setting" style="padding:6px 0"><span>Vetoes per person</span>${seg('vetoesPerPerson', S.settings.vetoesPerPerson, [0, 1, 2, 3])}</div>
       <div class="setting" style="padding:6px 0"><span>Anonymous vetoes</span>${toggle('anonymousVetoes', S.settings.anonymousVetoes)}</div>
       <div class="setting" style="padding:6px 0"><span>Vote for your own movies</span>${toggle('allowSelfVote', S.settings.allowSelfVote)}</div>
+      <div class="setting" style="padding:6px 0"><span>Counting votes</span>${countSeg(S.settings)}</div>
       <div class="setting" style="padding:6px 0"><span>Reveal winners</span><div class="seg">${[['each', 'After each vote'], ['end', 'At the end']].map(([v, l]) => `<button data-reveal="${v}" class="${S.settings.revealMode === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     </div>
     <div class="group"><h4>Movie data: TMDB key and streaming region</h4>${tmdbInputs(S.settings)}</div>
